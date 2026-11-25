@@ -318,3 +318,43 @@ func TestFeedSysrootSystemUserDoesNotOwnRoot(t *testing.T) {
 		t.Fatalf("system user home = %q, want /", sysroot.Users[0].Home)
 	}
 }
+
+func TestFeedSysrootRejectsInvalidNames(t *testing.T) {
+	config := bootstrap.Config{
+		Version: bootstrap.ConfigVersion1,
+		Groups: []bootstrap.Group{
+			{Name: "../evil", GID: pointy.Int(1500)},
+			{Name: "good-group", GID: pointy.Int(1501)},
+		},
+		Users: []bootstrap.User{
+			{Name: "bad name", UID: pointy.Int(1500), GID: pointy.Int(1500)},
+			{Name: "../evil", UID: pointy.Int(1501), GID: pointy.Int(1501)},
+			{Name: "good.user", UID: pointy.Int(1502), GID: pointy.Int(1501)},
+		},
+	}
+
+	sysroot := &sr.Sysroot{}
+	if err := bootstrap.FeedSysrootByBootstrapConfig(sysroot, config); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, u := range sysroot.Users {
+		if u.Name != "good.user" {
+			t.Fatalf("unexpected user kept: %q", u.Name)
+		}
+	}
+	for _, g := range sysroot.Groups {
+		if g.Name == "../evil" || g.Name == "bad name" {
+			t.Fatalf("unexpected group kept: %q", g.Name)
+		}
+	}
+	foundGoodGroup := false
+	for _, g := range sysroot.Groups {
+		if g.Name == "good-group" {
+			foundGoodGroup = true
+		}
+	}
+	if !foundGoodGroup {
+		t.Fatal("valid group was dropped")
+	}
+}

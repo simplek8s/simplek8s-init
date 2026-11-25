@@ -20,6 +20,7 @@ import (
 	"io/fs"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -45,6 +46,16 @@ func appendWarning(warnings *[]string, format string, args ...any) {
 
 func isAbsPath(p string) bool {
 	return p != "" && filepath.IsAbs(p)
+}
+
+// validName accepts the characters used by useradd/sysusers for user and
+// group names, but rejects path separators, whitespace, colons and quotes.
+// The name is embedded in file names under /run and in sysusers/tmpfiles
+// configuration lines.
+var validName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,254}$`)
+
+func isValidName(name string) bool {
+	return validName.MatchString(name)
 }
 
 // parseFileMode parses a permission string as octal (ex: "0755", "755", "0644").
@@ -224,9 +235,13 @@ func updateOrAppendFile(files []sr.File, file sr.File) []sr.File {
 func feedByBootstrapConfigGroupsWithGIDs(config Config, sysroot *sr.Sysroot, warnings *[]string) {
 	// First, create user defined groups with proper GIDs.
 	for _, group := range config.Groups {
-		// Skip empty group names.
+		// Skip empty or invalid group names.
 		if group.Name == "" {
 			appendWarning(warnings, "skip group with empty name")
+			continue
+		}
+		if !isValidName(group.Name) {
+			appendWarning(warnings, "skip group with invalid name %q", group.Name)
 			continue
 		}
 
@@ -251,9 +266,13 @@ func feedByBootstrapConfigGroupsWithGIDs(config Config, sysroot *sr.Sysroot, war
 // Example: create the "root" group for the "root" user.
 func feedByBootstrapConfigGroupsFromUsers(config Config, sysroot *sr.Sysroot, warnings *[]string) {
 	for _, user := range config.Users {
-		// Skip empty usernames.
+		// Skip empty or invalid usernames.
 		if user.Name == "" {
 			appendWarning(warnings, "skip user with empty name")
+			continue
+		}
+		if !isValidName(user.Name) {
+			appendWarning(warnings, "skip user with invalid name %q", user.Name)
 			continue
 		}
 
@@ -294,9 +313,13 @@ func feedByBootstrapConfigGroupsFromUsers(config Config, sysroot *sr.Sysroot, wa
 // Groups with empty names will be skipped with a warning.
 func feedByBootstrapConfigGroupsWithoutGIDs(config Config, sysroot *sr.Sysroot, warnings *[]string) {
 	for _, group := range config.Groups {
-		// Skip empty group names.
+		// Skip empty or invalid group names.
 		if group.Name == "" {
 			appendWarning(warnings, "skip group with empty name")
+			continue
+		}
+		if !isValidName(group.Name) {
+			appendWarning(warnings, "skip group with invalid name %q", group.Name)
 			continue
 		}
 
@@ -425,9 +448,13 @@ func feedByBootstrapConfigUsers(sysroot *sr.Sysroot, config Config, warnings *[]
 	defer log.Trace("end")
 
 	for _, user := range config.Users {
-		// Skip empty usernames.
+		// Skip empty or invalid usernames.
 		if user.Name == "" {
 			appendWarning(warnings, "skip user with empty name")
+			continue
+		}
+		if !isValidName(user.Name) {
+			appendWarning(warnings, "skip user with invalid name %q", user.Name)
 			continue
 		}
 
