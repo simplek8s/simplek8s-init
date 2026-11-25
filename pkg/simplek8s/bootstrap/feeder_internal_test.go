@@ -136,3 +136,21 @@ func TestGetUIDGIDFromString(t *testing.T) {
 		})
 	}
 }
+
+func TestGetBytesFromEncoding(t *testing.T) {
+	str := func(s string) *string { return &s }
+
+	got, err := getBytesFromEncoding(nil, str("plain"))
+	if err != nil || string(got) != "plain" {
+		t.Fatalf("plain content = %q, %v", got, err)
+	}
+
+	got, err = getBytesFromEncoding(str("b64"), str("SGVsbG8="))
+	if err != nil || string(got) != "Hello" {
+		t.Fatalf("b64 content = %q, %v", got, err)
+	}
+
+	if _, err := getBytesFromEncoding(str("base64"), str("SGVsbG8=")); err == nil {
+		t.Fatal("expected an error for an unsupported encoding")
+	}
+}

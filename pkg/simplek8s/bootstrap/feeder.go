@@ -726,6 +726,8 @@ func feedByBootstrapConfigDirectories(sysroot *sr.Sysroot, config Config, warnin
 
 }
 
+// getBytesFromEncoding decodes file content according to its encoding.
+//
 // TODO:
 //   - Fetch from HTTP when encoding is http
 //   - Fetch from HTTPS when encoding is https
@@ -733,14 +735,23 @@ func getBytesFromEncoding(encoding *string, content *string) ([]byte, error) {
 	if content == nil {
 		return []byte{}, nil
 	}
-	if encoding != nil && *encoding == "b64" {
+
+	enc := ""
+	if encoding != nil {
+		enc = strings.TrimSpace(*encoding)
+	}
+	switch enc {
+	case "":
+		return []byte(*content), nil
+	case "b64":
 		c, err := base64.StdEncoding.DecodeString(*content)
 		if err != nil {
 			return nil, fmt.Errorf("cannot decode base64 content: %w", err)
 		}
 		return c, nil
+	default:
+		return nil, fmt.Errorf("unsupported encoding %q (only b64 is supported)", enc)
 	}
-	return []byte(*content), nil
 }
 
 func feedByBootstrapConfigFiles(sysroot *sr.Sysroot, config Config, warnings *[]string) {
