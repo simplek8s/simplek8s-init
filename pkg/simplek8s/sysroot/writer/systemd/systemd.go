@@ -215,10 +215,11 @@ func writeMounts(mounts []mount.MountPoint, where string) ([]string, error) {
 	}).Trace("start")
 	defer log.Trace("end")
 
-	// Ensure that /dev is populated by udev.
-	// This step is required to search disks by label.
+	// Ensure that /dev is populated by udev. devtmpfs may already provide
+	// the device nodes needed by direct /dev/sdX mounts, so do not abort
+	// the boot just because udev is unavailable.
 	if err := udev.PopulateDev(); err != nil {
-		return nil, fmt.Errorf("cannot populate /dev by udev: %w", err)
+		log.WithField("udevErr", err).Warn("cannot populate /dev by udev, continuing with devtmpfs")
 	}
 
 	var warnings []string

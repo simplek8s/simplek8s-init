@@ -314,10 +314,11 @@ func getFromBlockDevices(ctx context.Context) (string, []byte, error) {
 	log.Trace("start")
 	defer log.Trace("end")
 
-	// Ensure that /dev is populated by udev.
-	// This step is required to search virtio disks.
+	// Ensure that /dev is populated by udev. devtmpfs already creates
+	// block device nodes on boot, so a missing or broken udev only means
+	// labels may not resolve; keep scanning instead of aborting.
 	if err := udev.PopulateDev(); err != nil {
-		return "", nil, fmt.Errorf("cannot populate /dev by udev: %w", err)
+		log.WithField("udevErr", err).Warn("cannot populate /dev by udev, continuing with devtmpfs")
 	}
 
 	for {
