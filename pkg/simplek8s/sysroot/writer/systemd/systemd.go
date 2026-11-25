@@ -28,6 +28,7 @@ import (
 	"github.com/simplek8s/simplek8s-init/pkg/common"
 	"github.com/simplek8s/simplek8s-init/pkg/linux/mount"
 	"github.com/simplek8s/simplek8s-init/pkg/linux/passwd"
+	"github.com/simplek8s/simplek8s-init/pkg/linux/procfs"
 	"github.com/simplek8s/simplek8s-init/pkg/simplek8s/generateshadow"
 	"github.com/simplek8s/simplek8s-init/pkg/simplek8s/sysroot"
 	"github.com/simplek8s/simplek8s-init/pkg/simplek8s/udev"
@@ -309,15 +310,51 @@ func writeDirectories(directories []sysroot.Directory, where string) error {
 
 	for _, d := range directories {
 		dst := filepath.Join(where, d.Path)
-		if err := os.MkdirAll(dst, d.Mode); err != nil {
-			return err
+
+		// `overwrite: true` empties the directory, as documented. Never
+		// empty a mountpoint: its content belongs to another filesystem.
+		if d.Overwrite {
+			if isMountpoint(dst) {
+				log.WithField("path", dst).Warn("skip emptying a mountpoint")
+			} else if err := os.RemoveAll(dst); err != nil {
+				return fmt.Errorf("cannot empty directory %s: %w", dst, err)
+			}
 		}
-		if err := os.Chown(dst, d.UID, d.GID); err != nil {
-			return err
+
+		if err := os.MkdirAll(dst, d.Mode); err != nil {
+			return fmt.Errorf("cannot create directory %s: %w", dst, err)
+		}
+		// MkdirAll keeps the mode of existing directories and honours the
+		// umask for new ones, so enforce both explicitly. chown must run
+		// before chmod because changing owner clears setgid.
+		if err := osChown(dst, d.UID, d.GID); err != nil {
+			return fmt.Errorf("cannot chown directory %s: %w", dst, err)
+		}
+		if err := os.Chmod(dst, d.Mode); err != nil {
+			return fmt.Errorf("cannot chmod directory %s: %w", dst, err)
 		}
 	}
 
 	return nil
+}
+
+// isMountpoint reports whether path is currently a mount target.
+func isMountpoint(path string) bool {
+	data, err := os.ReadFile("/proc/self/mounts")
+	if err != nil {
+		return false
+	}
+	entries, err := procfs.ParseMounts(string(data))
+	if err != nil {
+		return false
+	}
+	clean := filepath.Clean(path)
+	for _, entry := range entries {
+		if filepath.Clean(entry.Target) == clean {
+			return true
+		}
+	}
+	return false
 }
 
 func writeFiles(files []sysroot.File, where string) error {

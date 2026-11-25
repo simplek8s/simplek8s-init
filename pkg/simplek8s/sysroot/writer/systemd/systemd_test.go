@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/simplek8s/simplek8s-init/pkg/linux/passwd"
+	"github.com/simplek8s/simplek8s-init/pkg/simplek8s/sysroot"
 )
 
 func TestEnsureWriteFile(t *testing.T) {
@@ -107,5 +108,78 @@ func TestWriteUsersSkipsRootHomeTmpfiles(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(where, "/run/tmpfiles.d/home-alice.conf")); err != nil {
 		t.Fatalf("normal user home tmpfiles entry missing: %v", err)
+	}
+}
+
+func TestWriteDirectoriesEnforcesMode(t *testing.T) {
+	where := t.TempDir()
+	dst := filepath.Join(where, "etc", "app")
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dst, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	err := writeDirectories([]sysroot.Directory{{
+		Path: "/etc/app", Mode: 0o770, UID: os.Getuid(), GID: os.Getgid(),
+	}}, where)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := os.Stat(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := st.Mode().Perm(); got != 0o770 {
+		t.Fatalf("mode = %#o, want 0770", got)
+	}
+}
+
+func TestWriteDirectoriesOverwriteEmpties(t *testing.T) {
+	where := t.TempDir()
+	dst := filepath.Join(where, "srv", "data")
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dst, "old.txt"), []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	err := writeDirectories([]sysroot.Directory{{
+		Overwrite: true, Path: "/srv/data", Mode: 0o755, UID: os.Getuid(), GID: os.Getgid(),
+	}}, where)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := os.Stat(filepath.Join(dst, "old.txt")); !os.IsNotExist(err) {
+		t.Fatalf("old content was not removed, stat err: %v", err)
+	}
+	if _, err := os.Stat(dst); err != nil {
+		t.Fatalf("directory was not recreated: %v", err)
+	}
+}
+
+func TestWriteDirectoriesKeepsContentsWithoutOverwrite(t *testing.T) {
+	where := t.TempDir()
+	dst := filepath.Join(where, "srv", "data")
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	keep := filepath.Join(dst, "keep.txt")
+	if err := os.WriteFile(keep, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	err := writeDirectories([]sysroot.Directory{{
+		Path: "/srv/data", Mode: 0o755, UID: os.Getuid(), GID: os.Getgid(),
+	}}, where)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatalf("content must be kept without overwrite: %v", err)
 	}
 }
