@@ -142,11 +142,17 @@ func copyRegular(src, dst string, fi fs.FileInfo, opt *CopyOptions) error {
 		log.WithFields(log.Fields{"dst": dst, "flag": flag, "perm": perm}).Error(err)
 		return err
 	}
-	defer fDst.Close()
 
 	// Copy from src to dst.
 	if _, err := io.Copy(fDst, fSrc); err != nil {
+		fDst.Close()
 		log.WithFields(log.Fields{"fDst": fDst, "fSrc": fSrc}).Error(err)
+		return err
+	}
+
+	// Report deferred write errors (ex: a full destination filesystem).
+	if err := fDst.Close(); err != nil {
+		log.WithField("dst", dst).Error(err)
 		return err
 	}
 
