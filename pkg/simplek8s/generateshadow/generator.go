@@ -47,6 +47,10 @@ func randChoose(list []string) (string, error) {
 //
 // Words are joined with "-" and never repeat within the same passphrase.
 func GenerateWordPassphrase(n int) (string, error) {
+	if n <= 0 || n > len(wordList) {
+		return "", fmt.Errorf("cannot choose %d words from a %d word list", n, len(wordList))
+	}
+
 	chosen := make([]string, n)
 	used := make(map[string]bool, n)
 	for i := range chosen {
