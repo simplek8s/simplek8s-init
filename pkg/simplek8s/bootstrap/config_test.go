@@ -16,6 +16,7 @@ package bootstrap
 
 import (
 	"bytes"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -348,5 +349,30 @@ func TestUnmarshalRejectsUnsupportedVersion(t *testing.T) {
 	_, err := unmarshal([]byte("version: \"2\"\n"))
 	if err == nil {
 		t.Fatal("expected an error for an unsupported version")
+	}
+}
+
+func TestParseFileModeSpecialBits(t *testing.T) {
+	tests := []struct {
+		in      string
+		want    fs.FileMode
+		wantErr bool
+	}{
+		{in: "0755", want: 0o755},
+		{in: "755", want: 0o755},
+		{in: "4755", want: 0o755 | fs.ModeSetuid},
+		{in: "2755", want: 0o755 | fs.ModeSetgid},
+		{in: "1777", want: 0o777 | fs.ModeSticky},
+		{in: "999", wantErr: true},
+		{in: "17777", wantErr: true},
+	}
+	for _, tt := range tests {
+		got, err := parseFileMode(tt.in, 0o644)
+		if (err != nil) != tt.wantErr {
+			t.Fatalf("parseFileMode(%q) error = %v, wantErr %v", tt.in, err, tt.wantErr)
+		}
+		if err == nil && got != tt.want {
+			t.Fatalf("parseFileMode(%q) = %v, want %v", tt.in, got, tt.want)
+		}
 	}
 }

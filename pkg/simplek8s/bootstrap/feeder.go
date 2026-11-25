@@ -95,7 +95,22 @@ func parseFileMode(s string, def fs.FileMode) (fs.FileMode, error) {
 	if err != nil {
 		return def, err
 	}
-	return fs.FileMode(v), nil
+	if v > 0o7777 {
+		return def, fmt.Errorf("mode %q has bits outside 07777", s)
+	}
+	// fs.FileMode keeps setuid/setgid/sticky in separate high bits;
+	// the numeric 04000/02000/01000 bits are not understood by Chmod.
+	mode := fs.FileMode(v & 0o777)
+	if v&0o4000 != 0 {
+		mode |= fs.ModeSetuid
+	}
+	if v&0o2000 != 0 {
+		mode |= fs.ModeSetgid
+	}
+	if v&0o1000 != 0 {
+		mode |= fs.ModeSticky
+	}
+	return mode, nil
 }
 
 func getNextGID(groups []passwd.Group, isSystem bool) int {
