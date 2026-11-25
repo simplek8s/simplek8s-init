@@ -226,8 +226,13 @@ func writeMounts(mounts []mount.MountPoint, where string) ([]string, error) {
 	for _, m := range mounts {
 		origTarget := m.Target
 		if m.Flags&mount.MountFlagBind != 0 {
-			// Fix source for bind mounts.
-			source, err := safeJoin(where, m.Source)
+			// Fix source for bind mounts. A relative source is
+			// interpreted from the root of the new filesystem.
+			sourcePath := m.Source
+			if !filepath.IsAbs(sourcePath) {
+				sourcePath = "/" + sourcePath
+			}
+			source, err := safeJoin(where, sourcePath)
 			if err != nil {
 				msg := fmt.Sprintf("skip mount %s: invalid source %s: %v", origTarget, m.Source, err)
 				if isCriticalMount(origTarget) {
