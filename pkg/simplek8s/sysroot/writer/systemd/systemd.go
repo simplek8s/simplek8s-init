@@ -375,9 +375,20 @@ func writeLinks(links []sysroot.Link, where string) error {
 		if err != nil {
 			return err
 		}
+
+		target := l.Target
+		if l.Hard {
+			// Hard link targets are paths in the new root, not host
+			// paths relative to the current process directory.
+			target, err = safeJoin(where, l.Target)
+			if err != nil {
+				return fmt.Errorf("invalid hard link target %q: %w", l.Target, err)
+			}
+		}
+
 		if err := common.CreateSymlink(
 			dst,
-			l.Target,
+			target,
 			l.Overwrite,
 			l.UID,
 			l.GID,

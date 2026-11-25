@@ -260,3 +260,52 @@ func TestEnsureWriteFileKeepsSetuid(t *testing.T) {
 		t.Fatalf("setuid bit was cleared, mode = %v", st.Mode())
 	}
 }
+
+func TestWriteLinksHardLinkUsesNewRoot(t *testing.T) {
+	where := t.TempDir()
+	src := filepath.Join(where, "usr", "bin", "tool")
+	if err := os.MkdirAll(filepath.Dir(src), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(src, []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	err := writeLinks([]sysroot.Link{{
+		Overwrite: true,
+		Path:      "/usr/local/bin/tool",
+		Target:    "/usr/bin/tool",
+		UID:       os.Getuid(),
+		GID:       os.Getgid(),
+		Hard:      true,
+	}}, where)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dst := filepath.Join(where, "usr", "local", "bin", "tool")
+	srcInfo, err := os.Stat(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dstInfo, err := os.Stat(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(srcInfo, dstInfo) {
+		t.Fatal("hard link does not point to the target inside the new root")
+	}
+}
+
+func TestWriteLinksHardLinkRejectsRelativeTarget(t *testing.T) {
+	where := t.TempDir()
+	err := writeLinks([]sysroot.Link{{
+		Overwrite: true,
+		Path:      "/usr/local/bin/tool",
+		Target:    "usr/bin/tool",
+		Hard:      true,
+	}}, where)
+	if err == nil {
+		t.Fatal("expected an error for a relative hard link target")
+	}
+}
