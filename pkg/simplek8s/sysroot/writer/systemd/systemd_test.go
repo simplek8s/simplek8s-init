@@ -244,3 +244,19 @@ func TestWriteGroupsRejectsSymlinkedOutputDirectory(t *testing.T) {
 		t.Fatalf("writeGroups created a file outside the new root, stat err: %v", err)
 	}
 }
+
+func TestEnsureWriteFileKeepsSetuid(t *testing.T) {
+	// chown(2) clears setuid even when the owner does not change, so the
+	// final chmod must run after the chown.
+	filename := filepath.Join(t.TempDir(), "suid")
+	if err := ensureWriteFile(filename, []byte("x"), 0o755|os.ModeSetuid, os.Getuid(), os.Getgid()); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode()&os.ModeSetuid == 0 {
+		t.Fatalf("setuid bit was cleared, mode = %v", st.Mode())
+	}
+}

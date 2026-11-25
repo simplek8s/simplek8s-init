@@ -58,11 +58,12 @@ func ensureWriteFile(filename string, content []byte, mode fs.FileMode, uid int,
 	if err := os.WriteFile(filename, content, mode); err != nil {
 		return err
 	}
-	// os.WriteFile applies umask, so enforce the exact mode.
-	if err := os.Chmod(filename, mode); err != nil {
+	// chown before chmod: changing owner clears setuid/setgid.
+	if err := osChown(filename, uid, gid); err != nil {
 		return err
 	}
-	if err := osChown(filename, uid, gid); err != nil {
+	// os.WriteFile applies umask, so enforce the exact mode.
+	if err := os.Chmod(filename, mode); err != nil {
 		return err
 	}
 	return nil
