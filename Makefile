@@ -124,6 +124,9 @@ cover: ${BUILD_DIR}/cover.txt ${BUILD_DIR}/cover.html ## Generate coverture repo
 .PHONY: build
 build: ${BINARIES} ## Build project binary.
 
+# `all` cleans the build directory and builds into it. MAKEFLAGS enables
+# parallel jobs globally, so keep these prerequisites strictly serial.
+.NOTPARALLEL: all
 .PHONY: all
 all: clean test build ## Execute all tipical targets before publish.
 
