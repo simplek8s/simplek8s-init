@@ -20,6 +20,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+
+	"github.com/simplek8s/simplek8s-init/pkg/linux/passwd"
 )
 
 func TestEnsureWriteFile(t *testing.T) {
@@ -83,5 +85,27 @@ func TestEnsureWriteFile(t *testing.T) {
 	readOnlyfilename := filepath.Join(readOnlyDir, "file.txt")
 	if err := ensureWriteFile(readOnlyfilename, content, mode, 0, 0); err == nil {
 		t.Error("expected error from WriteFile due to readonly dir, got nil")
+	}
+}
+
+func TestWriteUsersSkipsRootHomeTmpfiles(t *testing.T) {
+	oldChown := osChown
+	osChown = func(string, int, int) error { return nil }
+	t.Cleanup(func() { osChown = oldChown })
+
+	where := t.TempDir()
+	users := []passwd.User{
+		{Name: "svc", UID: 999, GID: 999, Gecos: "", Home: "/", Shell: "/usr/sbin/nologin"},
+		{Name: "alice", UID: 1000, GID: 1000, Gecos: "", Home: "/home/alice", Shell: "/usr/bin/sh"},
+	}
+	if err := writeUsers(users, where); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := os.Stat(filepath.Join(where, "/run/tmpfiles.d/home-svc.conf")); !os.IsNotExist(err) {
+		t.Fatalf("system user must not get a tmpfiles home entry, stat err: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(where, "/run/tmpfiles.d/home-alice.conf")); err != nil {
+		t.Fatalf("normal user home tmpfiles entry missing: %v", err)
 	}
 }

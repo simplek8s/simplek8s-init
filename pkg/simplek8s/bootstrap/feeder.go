@@ -18,6 +18,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"io/fs"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -496,44 +497,53 @@ func feedByBootstrapConfigUsers(sysroot *sr.Sysroot, config Config, warnings *[]
 			}
 		}
 
-		// Create home directory.
-		sysroot.Directories = common.UpdateOrAppend(sysroot.Directories, sr.Directory{
-			Overwrite: false,
-			Path:      home,
-			Mode:      0o750,
-			UID:       uid,
-			GID:       gid,
-		}, func(a, b sr.Directory) bool {
-			return a.Path == b.Path
-		})
+		// Create home directory. System users use "/" as their passwd
+		// home, which must never be chowned or recreated: doing so would
+		// hand the root of the new filesystem to that user.
+		if home != "/" {
+			sysroot.Directories = common.UpdateOrAppend(sysroot.Directories, sr.Directory{
+				Overwrite: false,
+				Path:      home,
+				Mode:      0o750,
+				UID:       uid,
+				GID:       gid,
+			}, func(a, b sr.Directory) bool {
+				return a.Path == b.Path
+			})
+		}
 
 		// Set the SSH Authorized keys.
 		if len(user.SSHAuthorizedKeys) > 0 {
-			content := []byte{}
-			for _, sshPublicKey := range user.SSHAuthorizedKeys {
-				content = fmt.Appendln(content, sshPublicKey)
-			}
+			if home == "/" {
+				appendWarning(warnings, "skip ssh_authorized_keys for system user %q without a home directory", user.Name)
+			} else {
+				content := []byte{}
+				for _, sshPublicKey := range user.SSHAuthorizedKeys {
+					content = fmt.Appendln(content, sshPublicKey)
+				}
 
-			if len(content) > 0 {
-				sysroot.Directories = common.UpdateOrAppend(sysroot.Directories, sr.Directory{
-					Overwrite: false,
-					Path:      home + "/.ssh",
-					Mode:      0o700,
-					UID:       uid,
-					GID:       gid,
-				}, func(a, b sr.Directory) bool {
-					return a.Path == b.Path
-				})
-				sysroot.Files = common.UpdateOrAppend(sysroot.Files, sr.File{
-					Overwrite: false,
-					Filename:  home + "/.ssh/authorized_keys",
-					Content:   content,
-					Mode:      0o600,
-					UID:       uid,
-					GID:       gid,
-				}, func(a, b sr.File) bool {
-					return a.Filename == b.Filename
-				})
+				if len(content) > 0 {
+					sshDir := path.Join(home, ".ssh")
+					sysroot.Directories = common.UpdateOrAppend(sysroot.Directories, sr.Directory{
+						Overwrite: false,
+						Path:      sshDir,
+						Mode:      0o700,
+						UID:       uid,
+						GID:       gid,
+					}, func(a, b sr.Directory) bool {
+						return a.Path == b.Path
+					})
+					sysroot.Files = common.UpdateOrAppend(sysroot.Files, sr.File{
+						Overwrite: false,
+						Filename:  path.Join(sshDir, "authorized_keys"),
+						Content:   content,
+						Mode:      0o600,
+						UID:       uid,
+						GID:       gid,
+					}, func(a, b sr.File) bool {
+						return a.Filename == b.Filename
+					})
+				}
 			}
 		}
 	}

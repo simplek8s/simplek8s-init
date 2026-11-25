@@ -285,3 +285,36 @@ func TestFeedSysrootByBootstrapConfigMountDefaults(t *testing.T) {
 		t.Errorf("unexpected mountpoint: %+v", got)
 	}
 }
+
+func TestFeedSysrootSystemUserDoesNotOwnRoot(t *testing.T) {
+	config := bootstrap.Config{
+		Version: bootstrap.ConfigVersion1,
+		Users: []bootstrap.User{{
+			Name:              "svc",
+			System:            pointy.Bool(true),
+			SSHAuthorizedKeys: []string{"ssh-ed25519 AAAATEST"},
+		}},
+	}
+
+	sysroot := &sr.Sysroot{}
+	if err := bootstrap.FeedSysrootByBootstrapConfig(sysroot, config); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, d := range sysroot.Directories {
+		if d.Path == "/" || strings.Contains(d.Path, ".ssh") {
+			t.Fatalf("system user must not get root or ssh directory: %+v", d)
+		}
+	}
+	for _, f := range sysroot.Files {
+		if strings.Contains(f.Filename, ".ssh") {
+			t.Fatalf("system user must not get ssh files: %+v", f)
+		}
+	}
+	if len(sysroot.Users) != 1 {
+		t.Fatalf("got %d users, want 1", len(sysroot.Users))
+	}
+	if sysroot.Users[0].Home != "/" {
+		t.Fatalf("system user home = %q, want /", sysroot.Users[0].Home)
+	}
+}

@@ -35,6 +35,9 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
+// osChown can be mocked in tests.
+var osChown = os.Chown
+
 // Creates any necessary parent directories if they do not exist.
 // Set the correct permission and ownership for the filename.
 func ensureWriteFile(filename string, content []byte, mode fs.FileMode, uid int, gid int) error {
@@ -58,7 +61,7 @@ func ensureWriteFile(filename string, content []byte, mode fs.FileMode, uid int,
 	if err := os.Chmod(filename, mode); err != nil {
 		return err
 	}
-	if err := os.Chown(filename, uid, gid); err != nil {
+	if err := osChown(filename, uid, gid); err != nil {
 		return err
 	}
 	return nil
@@ -257,7 +260,12 @@ func writeUsers(users []passwd.User, where string) error {
 			return fmt.Errorf("cannot write sysusers.d configuration %s: %w", dst, err)
 		}
 
-		// Create tmpfiles.d configuration file to create user's home directory.
+		// Create tmpfiles.d configuration file to create user's home
+		// directory. System users have "/" as home: writing a tmpfiles
+		// entry for "/" would chown the root of the new filesystem.
+		if u.Home == "/" || u.Home == "" {
+			continue
+		}
 		dst = filepath.Join(where, fmt.Sprintf("/run/tmpfiles.d/home-%s.conf", u.Name))
 		data = fmt.Appendf(nil, "d %s 0750 %d %d\n", u.Home, u.UID, u.GID)
 		if err := ensureWriteFile(dst, data, 0o644, 0, 0); err != nil {
