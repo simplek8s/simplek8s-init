@@ -37,11 +37,7 @@ import (
 //	    return a.Name == b.Name
 //	})
 func UpdateOrAppend[T any](items []T, newItem T, equals func(a, b T) bool) []T {
-	log.WithFields(log.Fields{
-		"items":   items,
-		"newItem": newItem,
-		"equals":  equals,
-	}).Trace("start")
+	log.WithField("itemCount", len(items)).Trace("start")
 	defer log.Trace("end")
 
 	newItems := slices.Clone(items)

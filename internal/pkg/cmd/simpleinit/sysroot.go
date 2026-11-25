@@ -245,7 +245,12 @@ func createSysroot(where string) error {
 		log.Warnf("cannot fetch bootstrap config: %v", err)
 	} else if config != nil {
 		fmt.Printf("Found simplek8s.yaml at: %s\n", cfgPath)
-		log.DebugFn(func() string { return fmt.Sprintf("```yaml\n%s\n```", config.String()) })
+		mounts := 0
+		if config.Storage != nil {
+			mounts = len(config.Storage.Mounts)
+		}
+		log.Debugf("bootstrap config: %d users, %d groups, %d mounts",
+			len(config.Users), len(config.Groups), mounts)
 
 		if err := bootstrap.FeedSysrootByBootstrapConfig(sr, *config); err != nil {
 			return fmt.Errorf("cannot feed sysroot by bootstrap config: %w", err)

@@ -15,10 +15,13 @@
 package common_test
 
 import (
+	"bytes"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/simplek8s/simplek8s-init/pkg/common"
+	log "github.com/sirupsen/logrus"
 )
 
 // A simple struct for testing purposes.
@@ -88,5 +91,28 @@ func TestUpdateOrAppend(t *testing.T) {
 				t.Errorf("original slice was modified: expected %+v, got %+v", original, tt.input)
 			}
 		})
+	}
+}
+
+func TestUpdateOrAppendDoesNotLogItems(t *testing.T) {
+	logger := log.StandardLogger()
+	oldOut, oldLevel, oldFormatter := logger.Out, logger.Level, logger.Formatter
+	var output bytes.Buffer
+	logger.SetOutput(&output)
+	logger.SetLevel(log.TraceLevel)
+	logger.SetFormatter(&log.TextFormatter{DisableTimestamp: true, DisableColors: true})
+	t.Cleanup(func() {
+		logger.SetOutput(oldOut)
+		logger.SetLevel(oldLevel)
+		logger.SetFormatter(oldFormatter)
+	})
+
+	common.UpdateOrAppend([]string{"existing-sensitive-value"}, "new-sensitive-value", func(a, b string) bool {
+		return a == b
+	})
+	for _, secret := range []string{"existing-sensitive-value", "new-sensitive-value"} {
+		if strings.Contains(output.String(), secret) {
+			t.Fatalf("trace log leaked item %q: %s", secret, output.String())
+		}
 	}
 }

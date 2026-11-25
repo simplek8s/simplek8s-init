@@ -282,9 +282,8 @@ func unmarshal(yamlContent []byte) (*Config, error) {
 	}
 
 	if err := yaml.UnmarshalWithOptions(yamlContent, config, yaml.Strict()); err != nil {
-		log.WithFields(log.Fields{
-			"content": string(yamlContent),
-		}).Warn(err)
+		// Do not log the content: it contains password hashes.
+		log.WithField("bytes", len(yamlContent)).Warn(err)
 		return nil, err
 	}
 
