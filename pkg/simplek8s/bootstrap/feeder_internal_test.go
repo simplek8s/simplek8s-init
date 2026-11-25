@@ -1,0 +1,95 @@
+// Copyright 2025 José Luis Salvador Rufo <salvador.joseluis@gmail.com>
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package bootstrap
+
+import (
+	"testing"
+
+	"github.com/simplek8s/simplek8s-init/pkg/linux/passwd"
+)
+
+func TestGetNextUID(t *testing.T) {
+	// Occupy 1000..65533 so the allocator has to walk over the nobody range.
+	nobodyUsers := make([]passwd.User, 0, 65533-1000)
+	for uid := 1000; uid < 65534; uid++ {
+		nobodyUsers = append(nobodyUsers, passwd.User{UID: uid})
+	}
+	systemUsers := make([]passwd.User, 999)
+	for uid := 1; uid <= 999; uid++ {
+		systemUsers[uid-1] = passwd.User{UID: uid}
+	}
+
+	tests := []struct {
+		name     string
+		users    []passwd.User
+		isSystem bool
+		want     int
+	}{
+		{
+			name:     "system users start at 999, never root",
+			users:    nil,
+			isSystem: true,
+			want:     999,
+		},
+		{
+			name:     "system users go backward",
+			users:    []passwd.User{{UID: 999}, {UID: 998}, {UID: 997}},
+			isSystem: true,
+			want:     996,
+		},
+		{
+			name:     "root UID does not affect system range",
+			users:    []passwd.User{{Name: "root", UID: 0}},
+			isSystem: true,
+			want:     999,
+		},
+		{
+			name:     "normal users start at 1000",
+			users:    nil,
+			isSystem: false,
+			want:     1000,
+		},
+		{
+			name:     "normal users skip the nobody range",
+			users:    nobodyUsers,
+			isSystem: false,
+			want:     65536,
+		},
+		{
+			name:     "system users report exhausted range",
+			users:    systemUsers,
+			isSystem: true,
+			want:     -1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := getNextUID(tt.users, tt.isSystem); got != tt.want {
+				t.Fatalf("getNextUID() = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestGetNextGIDReturnsExhausted(t *testing.T) {
+	groups := make([]passwd.Group, 999)
+	for gid := 1; gid <= 999; gid++ {
+		groups[gid-1] = passwd.Group{GID: gid}
+	}
+	if got := getNextGID(groups, true); got != -1 {
+		t.Fatalf("getNextGID() = %d, want -1 when system GIDs are exhausted", got)
+	}
+}

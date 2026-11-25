@@ -85,14 +85,13 @@ func getNextGID(groups []passwd.Group, isSystem bool) int {
 
 	for slices.Contains(ids, current) {
 		if isSystem {
-			// When it is a system group, goes backward from 999 to 1.
+			// System groups use 1..999. Never reuse an ID or fall back to root.
 			current--
 			if current == 0 {
-				// If system groups are exausted, always returns 999.
-				return 999
+				return -1
 			}
 		} else {
-			// When it is a normal group, goes forward from 1000 to 65533.
+			// Normal groups go forward from 1000, skipping the nobody range.
 			current++
 			if current == 65534 {
 				// Skip 65534 and 65535:
@@ -111,24 +110,40 @@ func getNextUID(users []passwd.User, isSystem bool) int {
 	}).Trace("start")
 	defer log.Trace("end")
 
-	current := 0
+	current := 999
 	if !isSystem {
 		current = 1000
 	}
 
-	ids := []int{}
+	ids := make(map[int]struct{}, len(users))
 	for _, user := range users {
 		if (isSystem && user.UID >= 1000) || (!isSystem && user.UID < 1000) {
 			continue
 		}
-
-		ids = append(ids, int(user.UID))
+		ids[user.UID] = struct{}{}
 	}
 
-	for slices.Contains(ids, current) {
+	for {
+		if _, taken := ids[current]; !taken {
+			return current
+		}
+
+		if isSystem {
+			// System users use 1..999. UID 0 belongs to root and must never
+			// be handed out; return -1 when the range is exhausted.
+			current--
+			if current == 0 {
+				return -1
+			}
+			continue
+		}
+
+		// Normal users go forward from 1000, skipping the nobody range.
 		current++
+		if current == 65534 {
+			current = 65536
+		}
 	}
-	return current
 }
 
 func getUIDByName(users []passwd.User, name string) *int {
@@ -248,11 +263,18 @@ func feedByBootstrapConfigGroupsFromUsers(config Config, sysroot *sr.Sysroot, wa
 		}
 
 		var gid int
-		if user.Name == "root" {
+		switch {
+		case user.Name == "root":
 			gid = 0
-		} else {
+		case user.GID != nil:
+			gid = *user.GID
+		default:
 			isSystem := common.Get(user.System, false)
-			gid = common.Get(user.GID, getNextGID(sysroot.Groups, isSystem))
+			gid = getNextGID(sysroot.Groups, isSystem)
+			if gid < 0 {
+				// The user pass will report and skip the user as well.
+				continue
+			}
 		}
 
 		sysroot.Groups = common.UpdateOrAppend(sysroot.Groups, passwd.NewGroup(passwd.Group{
@@ -283,6 +305,10 @@ func feedByBootstrapConfigGroupsWithoutGIDs(config Config, sysroot *sr.Sysroot, 
 
 		isSystem := common.Get(group.System, false)
 		gid := getNextGID(sysroot.Groups, isSystem)
+		if gid < 0 {
+			appendWarning(warnings, "group %q skipped: system GID range exhausted", group.Name)
+			continue
+		}
 		g := passwd.NewGroup(passwd.Group{
 			Name: group.Name,
 			GID:  gid,
@@ -325,11 +351,10 @@ func determineHomeAndShell(user User) (string, string) {
 	}
 }
 
-func determineUIDGID(sysroot *sr.Sysroot, user User) (int, int) {
+func determineUIDGID(sysroot *sr.Sysroot, user User) (int, int, bool) {
 	isSystem := common.Get(user.System, false)
 
-	switch {
-	case user.Name == "root":
+	if user.Name == "root" {
 		gid := getGIDByName(sysroot.Groups, "root")
 		if gid == nil {
 			group := passwd.NewGroup(passwd.Group{
@@ -343,27 +368,37 @@ func determineUIDGID(sysroot *sr.Sysroot, user User) (int, int) {
 			})
 			gid = pointy.Int(0)
 		}
-		return common.Get(user.UID, 0), common.Get(user.GID, *gid)
-
-	default:
-		gid := common.Get(user.GID, -1)
-		if gid == -1 {
-			// Find a group with the same user.Name.
-			gid = common.Get(getGIDByName(sysroot.Groups, user.Name), -1)
-		}
-		if gid == -1 {
-			// Create a new group with the same user.Name.
-			group := passwd.NewGroup(passwd.Group{
-				Name:     user.Name,
-				Password: "",
-				GID:      getNextGID(sysroot.Groups, isSystem),
-				UserList: []string{user.Name},
-			})
-			sysroot.Groups = append(sysroot.Groups, group)
-			gid = group.GID
-		}
-		return common.Get(user.UID, getNextUID(sysroot.Users, isSystem)), gid
+		return common.Get(user.UID, 0), common.Get(user.GID, *gid), true
 	}
+
+	uid := 0
+	if user.UID != nil {
+		uid = *user.UID
+	} else {
+		uid = getNextUID(sysroot.Users, isSystem)
+		if uid < 0 {
+			return 0, 0, false
+		}
+	}
+
+	gid := common.Get(user.GID, -1)
+	if gid == -1 {
+		gid = common.Get(getGIDByName(sysroot.Groups, user.Name), -1)
+	}
+	if gid == -1 {
+		gid = getNextGID(sysroot.Groups, isSystem)
+		if gid < 0 {
+			return 0, 0, false
+		}
+		group := passwd.NewGroup(passwd.Group{
+			Name:     user.Name,
+			Password: "",
+			GID:      gid,
+			UserList: []string{user.Name},
+		})
+		sysroot.Groups = append(sysroot.Groups, group)
+	}
+	return uid, gid, true
 }
 
 func determineGecos(user User) string {
@@ -395,7 +430,11 @@ func feedByBootstrapConfigUsers(sysroot *sr.Sysroot, config Config, warnings *[]
 		}
 
 		home, shell := determineHomeAndShell(user)
-		uid, gid := determineUIDGID(sysroot, user)
+		uid, gid, ok := determineUIDGID(sysroot, user)
+		if !ok {
+			appendWarning(warnings, "user %q skipped: system UID or GID range exhausted", user.Name)
+			continue
+		}
 		gecos := determineGecos(user)
 
 		// Add or update user to sysroot.Users.
