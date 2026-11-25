@@ -309,3 +309,44 @@ func TestWriteLinksHardLinkRejectsRelativeTarget(t *testing.T) {
 		t.Fatal("expected an error for a relative hard link target")
 	}
 }
+
+func TestEnsureBindSourceCreatesFileOrDirectory(t *testing.T) {
+	where := t.TempDir()
+
+	// Target is a regular file: the source must be a file too.
+	fileTarget := filepath.Join(where, "etc", "resolv.conf")
+	if err := os.MkdirAll(filepath.Dir(fileTarget), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fileTarget, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fileSource := filepath.Join(where, "var", "etc", "resolv.conf")
+	if err := ensureBindSource(fileSource, fileTarget, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(fileSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.IsDir() {
+		t.Fatal("source for a file bind was created as a directory")
+	}
+
+	// Target is a directory: create a directory.
+	dirTarget := filepath.Join(where, "home")
+	if err := os.MkdirAll(dirTarget, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dirSource := filepath.Join(where, "var", "home")
+	if err := ensureBindSource(dirSource, dirTarget, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	info, err = os.Stat(dirSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.IsDir() {
+		t.Fatal("source for a directory bind was created as a file")
+	}
+}

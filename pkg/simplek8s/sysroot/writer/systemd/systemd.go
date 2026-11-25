@@ -122,6 +122,32 @@ func rejectSymlinkComponents(root, rel string) error {
 	}
 	return nil
 }
+
+// ensureBindSource creates the source of a bind mount when it does not
+// exist. When the target already exists as a regular file, create a file:
+// creating a directory there would make the bind fail. Otherwise keep the
+// historical behaviour of creating a directory.
+func ensureBindSource(source, target string, mode os.FileMode) error {
+	if _, err := os.Lstat(source); err == nil {
+		return nil
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+
+	info, err := os.Stat(target)
+	if err != nil || info.IsDir() {
+		return os.MkdirAll(source, mode)
+	}
+
+	if err := os.MkdirAll(filepath.Dir(source), mode); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(source, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
 // isCriticalMount reports whether a mount failure must abort the boot.
 // Only /var and /etc are critical: every default bind (home, root, opt,
 // kubernetes, local) hangs off /var, and systemd needs /etc before exec.
@@ -212,8 +238,9 @@ func writeMounts(mounts []mount.MountPoint, where string) ([]string, error) {
 			}
 			m.Source = source
 
-			// Ensure the source directory exists for bind mounts.
-			if err := os.MkdirAll(m.Source, m.Chmod); err != nil {
+			// Ensure the source exists for bind mounts.
+			targetPath, _ := safeJoin(where, origTarget)
+			if err := ensureBindSource(m.Source, targetPath, m.Chmod); err != nil {
 				msg := fmt.Sprintf("skip mount %s: cannot create source %s: %v", origTarget, m.Source, err)
 				if isCriticalMount(origTarget) {
 					return warnings, fmt.Errorf("cannot mount critical %s: %w", origTarget, err)
