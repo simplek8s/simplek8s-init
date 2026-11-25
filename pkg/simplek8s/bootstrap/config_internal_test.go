@@ -15,6 +15,7 @@
 package bootstrap
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -43,5 +44,17 @@ func TestScanDeviceForYamlDoesNotLeakFDs(t *testing.T) {
 
 	if after-before > 1 {
 		t.Fatalf("scanDeviceForYaml leaked %d file descriptors", after-before)
+	}
+}
+
+func TestReadConfigFileSizeLimit(t *testing.T) {
+	ok := bytes.Repeat([]byte("a"), MaxConfigSize)
+	if _, err := readConfigFile(bytes.NewReader(ok)); err != nil {
+		t.Fatalf("max-size file rejected: %v", err)
+	}
+
+	tooBig := bytes.Repeat([]byte("a"), MaxConfigSize+1)
+	if _, err := readConfigFile(bytes.NewReader(tooBig)); err == nil {
+		t.Fatal("expected an error for an oversized file")
 	}
 }

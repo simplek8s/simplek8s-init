@@ -40,6 +40,9 @@ import (
 const (
 	ConfigVersion1         = "1"
 	DefaultBlockdevTimeout = 1 * time.Second
+	// MaxConfigSize caps how much of a candidate simplek8s.yaml is read.
+	// The file lives on a FAT partition and is parsed in the initramfs.
+	MaxConfigSize = 1 << 20 // 1 MiB
 )
 
 type Group struct {
@@ -105,6 +108,18 @@ func (c *Config) String() string {
 	return string(j)
 }
 
+// readConfigFile reads at most MaxConfigSize bytes from a candidate file.
+func readConfigFile(r io.Reader) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(r, MaxConfigSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > MaxConfigSize {
+		return nil, fmt.Errorf("file exceeds the %d byte limit", MaxConfigSize)
+	}
+	return b, nil
+}
+
 func scanDirectoryForYaml(fs filesystem.FileSystem, path string) (string, []byte, error) {
 	rSimpleK8sYaml := regexp.MustCompile("^simplek8s.ya?ml$")
 
@@ -143,9 +158,9 @@ func scanDirectoryForYaml(fs filesystem.FileSystem, path string) (string, []byte
 		}
 		defer file.Close()
 
-		b, err := io.ReadAll(file)
+		b, err := readConfigFile(file)
 		if err != nil {
-			log.WithField("readAllErr", err).Warn()
+			log.WithField("filename", fullFilename).Warn(err)
 			continue
 		}
 
