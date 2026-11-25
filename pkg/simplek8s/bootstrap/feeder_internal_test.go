@@ -93,3 +93,46 @@ func TestGetNextGIDReturnsExhausted(t *testing.T) {
 		t.Fatalf("getNextGID() = %d, want -1 when system GIDs are exhausted", got)
 	}
 }
+
+func TestGetUIDGIDFromString(t *testing.T) {
+	groups := []passwd.Group{
+		{Name: "staff", GID: 50},
+		{Name: "alice", GID: 1000},
+	}
+	users := []passwd.User{
+		{Name: "alice", UID: 1000, GID: 1000},
+		{Name: "bob", UID: 1001, GID: 50},
+	}
+
+	tests := []struct {
+		name   string
+		owner  string
+		uid    int
+		gid    int
+		wantOK bool
+	}{
+		{name: "numeric pair", owner: "1234:5678", uid: 1234, gid: 5678, wantOK: true},
+		{name: "user and named group", owner: "bob:staff", uid: 1001, gid: 50, wantOK: true},
+		{name: "user and own group", owner: "alice:alice", uid: 1000, gid: 1000, wantOK: true},
+		{name: "user without group", owner: "alice", wantOK: false},
+		{name: "numeric uid without group", owner: "1234", wantOK: false},
+		{name: "three fields", owner: "1234:5678:9", wantOK: false},
+		{name: "unknown user", owner: "nobodyatall", wantOK: false},
+		{name: "unknown group", owner: "alice:nogroup", wantOK: false},
+		{name: "negative uid", owner: "-1", wantOK: false},
+		{name: "empty group", owner: "alice:", wantOK: false},
+		{name: "empty owner", owner: "", wantOK: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			uid, gid, ok := getUIDGIDFromString(tt.owner, groups, users)
+			if ok != tt.wantOK {
+				t.Fatalf("ok = %v, want %v (uid=%d gid=%d)", ok, tt.wantOK, uid, gid)
+			}
+			if ok && (uid != tt.uid || gid != tt.gid) {
+				t.Fatalf("got %d:%d, want %d:%d", uid, gid, tt.uid, tt.gid)
+			}
+		})
+	}
+}

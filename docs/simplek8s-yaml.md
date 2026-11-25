@@ -41,12 +41,14 @@ The file `simplek8s.yaml` is a YAML document conforming to the following specifi
     - _`overwrite`_ (boolean): Default is false.
     - `path` (string)
     - `target` (string)
-    - _`owner`_ (string): Default is the current process uid:gid.
+    - _`owner`_ (string): "user:group" or "uid:gid"; the group is mandatory.
+      Default is the current process uid:gid.
     - _`hard`_ (boolean): Default is false.
   - _`directories`_ (list of objects):
     - _`overwrite`_ (boolean): Default is false.
     - `path` (string)
-    - _`owner`_ (string): Default is the current process uid:gid.
+    - _`owner`_ (string): "user:group" or "uid:gid"; the group is mandatory.
+      Default is the current process uid:gid.
     - _`permissions`_ (string): Default is "0775".
   - _`files`_ (list of objects):
     - _`overwrite`_ (boolean): Default is false.
@@ -54,7 +56,8 @@ The file `simplek8s.yaml` is a YAML document conforming to the following specifi
     - _`encoding`_ (string): Default is empty.
       If it is "b64" `content` will be decoded as Base64.
     - _`content`_ (string): Default is empty.
-    - _`owner`_ (string): Default is the current running process uid:gid.
+    - _`owner`_ (string): "user:group" or "uid:gid"; the group is mandatory.
+      Default is the current running process uid:gid.
     - _`permissions`_ (string): Default is "0664".
 
 ### Minimal example

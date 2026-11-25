@@ -147,22 +147,6 @@ func getNextUID(users []passwd.User, isSystem bool) int {
 	}
 }
 
-func getUIDByName(users []passwd.User, name string) *int {
-	log.Trace("start")
-	defer log.Trace("end")
-
-	for _, user := range users {
-		if user.Name == name {
-			return &user.UID
-		}
-	}
-	log.WithFields(log.Fields{
-		"name":  name,
-		"users": users,
-	}).Error("cannot find uid by name")
-	return nil
-}
-
 func getGIDByName(groups []passwd.Group, name string) *int {
 	log.Trace("start")
 	defer log.Trace("end")
@@ -179,32 +163,49 @@ func getGIDByName(groups []passwd.Group, name string) *int {
 	return nil
 }
 
-func getUIDGIDFromString(permission string, groups []passwd.Group, users []passwd.User) (int, int) {
+// getUIDGIDFromString parses an owner as "user:group" or "uid:gid". It
+// returns ok=false for anything else, including an owner without a group:
+// guessing the group (the user's primary GID, or root for a bare uid) would
+// silently widen access to a file that may hold a credential.
+func getUIDGIDFromString(owner string, groups []passwd.Group, users []passwd.User) (uid int, gid int, ok bool) {
 	log.Trace("start")
 	defer log.Trace("end")
 
-	uid := 0
-	gid := 0
+	ids := strings.Split(strings.TrimSpace(owner), ":")
+	if len(ids) != 2 || ids[0] == "" || ids[1] == "" {
+		return 0, 0, false
+	}
 
-	ids := strings.Split(permission, ":")
 	if value, err := strconv.Atoi(ids[0]); err == nil {
+		if value < 0 {
+			return 0, 0, false
+		}
 		uid = value
 	} else {
-		if value := getUIDByName(users, ids[0]); value != nil {
-			uid = *value
-		}
-	}
-	if len(ids) > 1 {
-		if value, err := strconv.Atoi(ids[1]); err == nil {
-			gid = value
-		} else {
-			if value := getGIDByName(groups, ids[1]); value != nil {
-				gid = *value
+		found := false
+		for i := range users {
+			if users[i].Name == ids[0] {
+				uid, found = users[i].UID, true
+				break
 			}
+		}
+		if !found {
+			log.WithFields(log.Fields{"name": ids[0], "users": users}).Error("cannot find uid by name")
+			return 0, 0, false
 		}
 	}
 
-	return uid, gid
+	if value, err := strconv.Atoi(ids[1]); err == nil {
+		if value < 0 {
+			return 0, 0, false
+		}
+		return uid, value, true
+	}
+	value := getGIDByName(groups, ids[1])
+	if value == nil {
+		return 0, 0, false
+	}
+	return uid, *value, true
 }
 
 func updateOrAppendFile(files []sr.File, file sr.File) []sr.File {
@@ -575,7 +576,12 @@ func feedByBootstrapConfigLinks(sysroot *sr.Sysroot, config Config, warnings *[]
 		// into the next entry when it has no explicit owner.
 		uid, gid := syscall.Getuid(), syscall.Getgid()
 		if link.Owner != nil {
-			uid, gid = getUIDGIDFromString(*link.Owner, sysroot.Groups, sysroot.Users)
+			var ok bool
+			uid, gid, ok = getUIDGIDFromString(*link.Owner, sysroot.Groups, sysroot.Users)
+			if !ok {
+				appendWarning(warnings, "skip link %q: invalid owner %q", link.Path, *link.Owner)
+				continue
+			}
 		}
 
 		isOverwrite := common.Get(link.Overwrite, false)
@@ -618,7 +624,12 @@ func feedByBootstrapConfigDirectories(sysroot *sr.Sysroot, config Config, warnin
 		isOverwrite := common.Get(directory.Overwrite, false)
 
 		if directory.Owner != nil {
-			uid, gid = getUIDGIDFromString(*directory.Owner, sysroot.Groups, sysroot.Users)
+			var ok bool
+			uid, gid, ok = getUIDGIDFromString(*directory.Owner, sysroot.Groups, sysroot.Users)
+			if !ok {
+				appendWarning(warnings, "skip directory %q: invalid owner %q", directory.Path, *directory.Owner)
+				continue
+			}
 		}
 
 		mode := fs.FileMode(0o775)
@@ -684,7 +695,12 @@ func feedByBootstrapConfigFiles(sysroot *sr.Sysroot, config Config, warnings *[]
 		// into the next entry when it has no explicit owner.
 		uid, gid := syscall.Getuid(), syscall.Getgid()
 		if file.Owner != nil {
-			uid, gid = getUIDGIDFromString(*file.Owner, sysroot.Groups, sysroot.Users)
+			var ok bool
+			uid, gid, ok = getUIDGIDFromString(*file.Owner, sysroot.Groups, sysroot.Users)
+			if !ok {
+				appendWarning(warnings, "skip file %q: invalid owner %q", filename, *file.Owner)
+				continue
+			}
 		}
 
 		mode := fs.FileMode(0o664)
