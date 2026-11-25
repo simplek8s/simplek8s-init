@@ -28,6 +28,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func ip(v int) *int { return &v }
+
 // --- Helpers / fake types ---
 
 // fakeFS always returns error on Open (used to test open error in copyRegular).
@@ -113,7 +115,7 @@ func Test_getOptionsWithDefaults_nil_and_provided(t *testing.T) {
 
 	// provided options with Fsys set -> root must equal src argument and preserve flags propagate
 	fsmap := os.DirFS(".")
-	in := &CopyOptions{Fsys: fsmap, DirPerm: 0755, FilePerm: 0644, Uid: 10, Gid: 11, PreserveAll: true}
+	in := &CopyOptions{Fsys: fsmap, DirPerm: 0755, FilePerm: 0644, Uid: ip(10), Gid: ip(11), PreserveAll: true}
 	root2, opt2 := getOptionsWithDefaults(in, "someRoot")
 	if root2 != "someRoot" {
 		t.Fatalf("expected root equal to src when Fsys provided")
@@ -121,7 +123,7 @@ func Test_getOptionsWithDefaults_nil_and_provided(t *testing.T) {
 	if !opt2.PreserveATime || !opt2.PreserveMTime || !opt2.PreserveUid || !opt2.PreserveGid {
 		t.Fatalf("PreserveAll didn't propagate")
 	}
-	if opt2.Uid != 10 || opt2.Gid != 11 {
+	if opt2.Uid == nil || opt2.Gid == nil || *opt2.Uid != 10 || *opt2.Gid != 11 {
 		t.Fatalf("Uid/Gid not propagated")
 	}
 }
@@ -274,7 +276,7 @@ func Test_copySymlink_readlink_error_and_success(t *testing.T) {
 	// restore after subtest
 	defer func() { sysReadlink = origReadlink }()
 
-	opt := &CopyOptions{Uid: os.Getuid(), Gid: os.Getgid()}
+	opt := &CopyOptions{Uid: ip(os.Getuid()), Gid: ip(os.Getgid())}
 
 	fi, err := os.Lstat(link)
 	if err != nil {
@@ -347,7 +349,7 @@ func Test_preserveOwnership_various_cases(t *testing.T) {
 	})
 
 	// Case 1: PreserveUid and PreserveGid true -> should call lchown with values from FI
-	opt := &CopyOptions{PreserveUid: true, PreserveGid: true, Uid: -1, Gid: -1}
+	opt := &CopyOptions{PreserveUid: true, PreserveGid: true}
 	if err := preserveOwnership(fi, filepath.Join(td, "dst"), opt); err != nil {
 		t.Fatalf("preserveOwnership returned error: %v", err)
 	}
@@ -357,7 +359,7 @@ func Test_preserveOwnership_various_cases(t *testing.T) {
 
 	// Case 2: explicit Uid/Gid override
 	called.uid, called.gid = -1, -1
-	opt2 := &CopyOptions{Uid: 7, Gid: 8}
+	opt2 := &CopyOptions{Uid: ip(7), Gid: ip(8)}
 	if err := preserveOwnership(fi, filepath.Join(td, "dst2"), opt2); err != nil {
 		t.Fatalf("preserveOwnership override returned error: %v", err)
 	}
@@ -489,5 +491,46 @@ func Test_preserveMode_skips_special_files(t *testing.T) {
 	fi = fakeFileInfo{name: "f", mode: fs.ModeDevice | 0600}
 	if err := preserveMode(fi, filepath.Join(t.TempDir(), "nope"), &CopyOptions{}); err != nil {
 		t.Fatalf("devices must be skipped, got: %v", err)
+	}
+}
+
+func TestPreserveAllPreservesSourceOwnership(t *testing.T) {
+	installSafeMocks(t)
+
+	td := t.TempDir()
+	srcFile := filepath.Join(td, "s.txt")
+	if err := os.WriteFile(srcFile, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(srcFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	origUID := getUIDFromFileInfo
+	origGID := getGIDFromFileInfo
+	origChown := sysLchown
+	t.Cleanup(func() {
+		getUIDFromFileInfo = origUID
+		getGIDFromFileInfo = origGID
+		sysLchown = origChown
+	})
+
+	getUIDFromFileInfo = func(fs.FileInfo) (int, bool) { return 1234, true }
+	getGIDFromFileInfo = func(fs.FileInfo) (int, bool) { return 4321, true }
+	var gotUID, gotGID = -2, -2
+	sysLchown = func(path string, uid, gid int) error {
+		gotUID, gotGID = uid, gid
+		return nil
+	}
+
+	// PreserveAll must copy the source owner instead of forcing the
+	// zero value (root) when no explicit override is configured.
+	_, opt := getOptionsWithDefaults(&CopyOptions{PreserveAll: true}, td)
+	if err := preserveOwnership(fi, filepath.Join(td, "dst"), opt); err != nil {
+		t.Fatal(err)
+	}
+	if gotUID != 1234 || gotGID != 4321 {
+		t.Fatalf("lchown = %d:%d, want 1234:4321", gotUID, gotGID)
 	}
 }

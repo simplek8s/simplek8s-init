@@ -74,12 +74,14 @@ type CopyOptions struct {
 	// Set as 0 to copy perm from source. Special bits
 	// (setuid/setgid/sticky) are always preserved from source.
 	FilePerm fs.FileMode
-	// Set the destination user id owner.
-	// Set as -1 to copy from source.
-	Uid int
-	// Set the destination group id owner.
-	// Set as -1 to copy from source.
-	Gid int
+	// Set the destination user id owner. Nil preserves the source owner
+	// when PreserveUid/PreserveAll is set, and leaves it untouched
+	// otherwise.
+	Uid *int
+	// Set the destination group id owner. Nil preserves the source owner
+	// when PreserveGid/PreserveAll is set, and leaves it untouched
+	// otherwise.
+	Gid *int
 	// Exclude entries that match these regexp.
 	Exclude []*regexp.Regexp
 
@@ -151,14 +153,15 @@ func copyRegular(src, dst string, fi fs.FileInfo, opt *CopyOptions) error {
 	return nil
 }
 
-func copySymlink(fullname, dst string, opt *CopyOptions) error {
+func copySymlink(fullname, dst string, fi fs.FileInfo, opt *CopyOptions) error {
 	target, err := sysReadlink(fullname)
 	if err != nil {
 		log.WithField("fullname", fullname).Error(err)
 		return err
 	}
 
-	if err := commonCreateSymlink(dst, target, true, opt.Uid, opt.Gid, false); err != nil {
+	uid, gid := resolveOwnership(fi, opt)
+	if err := commonCreateSymlink(dst, target, true, uid, gid, false); err != nil {
 		log.WithFields(log.Fields{
 			"target": target,
 			"dst":    dst,
@@ -245,28 +248,33 @@ func copyXattrs(srcFull, dst string, opt *CopyOptions) {
 	}
 }
 
-func preserveOwnership(fi fs.FileInfo, dst string, opt *CopyOptions) error {
+// resolveOwnership returns the UID/GID to apply to dst, or -1 to leave
+// the current value. An explicit override wins; otherwise the source
+// values are used when preserve flags are set.
+func resolveOwnership(fi fs.FileInfo, opt *CopyOptions) (int, int) {
 	var uid, gid = -1, -1
 
-	if opt.Uid >= 0 {
-		// Explicit override UID.
-		uid = opt.Uid
+	if opt.Uid != nil {
+		uid = *opt.Uid
 	} else if opt.PreserveUid {
-		// Copy UID from src.
 		if u, ok := getUIDFromFileInfo(fi); ok {
 			uid = u
 		}
 	}
 
-	if opt.Gid >= 0 {
-		// Explicit override GID.
-		gid = opt.Gid
+	if opt.Gid != nil {
+		gid = *opt.Gid
 	} else if opt.PreserveGid {
-		// Copy GID from src.
 		if g, ok := getGIDFromFileInfo(fi); ok {
 			gid = g
 		}
 	}
+
+	return uid, gid
+}
+
+func preserveOwnership(fi fs.FileInfo, dst string, opt *CopyOptions) error {
+	uid, gid := resolveOwnership(fi, opt)
 
 	if uid >= 0 || gid >= 0 {
 		if err := sysLchown(dst, uid, gid); err != nil {
@@ -370,7 +378,7 @@ func copyEntry(srcPath string, src string, fi fs.FileInfo, dst string, opt *Copy
 		err = copyRegular(src, dst, fi, opt)
 
 	case mode&os.ModeSymlink != 0:
-		err = copySymlink(fullname, dst, opt)
+		err = copySymlink(fullname, dst, fi, opt)
 
 	case mode&os.ModeNamedPipe != 0:
 		err = copyFifo(dst, fi)
@@ -413,8 +421,8 @@ func getOptionsWithDefaults(options *CopyOptions, src string) (string, *CopyOpti
 		Fsys:           nil,
 		DirPerm:        0,
 		FilePerm:       0,
-		Uid:            -1,
-		Gid:            -1,
+		Uid:            nil,
+		Gid:            nil,
 		Exclude:        []*regexp.Regexp{},
 		PreserveAll:    false,
 		PreserveATime:  false,
