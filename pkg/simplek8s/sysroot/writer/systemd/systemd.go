@@ -68,6 +68,59 @@ func ensureWriteFile(filename string, content []byte, mode fs.FileMode, uid int,
 	return nil
 }
 
+// safeJoin confines an absolute config path to the new root and rejects paths
+// that traverse symlinks before the initramfs switches roots.
+func safeJoin(where, cfgPath string) (string, error) {
+	if !filepath.IsAbs(cfgPath) {
+		return "", fmt.Errorf("path %q is not absolute", cfgPath)
+	}
+	root, err := filepath.Abs(where)
+	if err != nil {
+		return "", fmt.Errorf("cannot resolve new root %q: %w", where, err)
+	}
+	root, err = filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", fmt.Errorf("cannot resolve new root %q: %w", where, err)
+	}
+	dst := filepath.Join(root, cfgPath)
+	rel, err := filepath.Rel(root, dst)
+	if err != nil {
+		return "", err
+	}
+	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return "", fmt.Errorf("path %q escapes the new root", cfgPath)
+	}
+	if err := rejectSymlinkComponents(root, rel); err != nil {
+		return "", fmt.Errorf("unsafe path %q: %w", cfgPath, err)
+	}
+	return dst, nil
+}
+
+
+// rejectSymlinkComponents refuses paths that would traverse a symlink below
+// the new root. Mounts are applied before configured files, so an absolute
+// symlink from a mounted filesystem would otherwise resolve against the
+// initramfs root before switchroot.
+func rejectSymlinkComponents(root, rel string) error {
+	current := root
+	for _, component := range strings.Split(rel, string(os.PathSeparator)) {
+		if component == "" || component == "." {
+			continue
+		}
+		current = filepath.Join(current, component)
+		info, err := os.Lstat(current)
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("cannot inspect %q: %w", current, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("path traverses symlink %q", current)
+		}
+	}
+	return nil
+}
 // isCriticalMount reports whether a mount failure must abort the boot.
 // Only /var and /etc are critical: every default bind (home, root, opt,
 // kubernetes, local) hangs off /var, and systemd needs /etc before exec.
@@ -146,7 +199,17 @@ func writeMounts(mounts []mount.MountPoint, where string) ([]string, error) {
 		origTarget := m.Target
 		if m.Flags&mount.MountFlagBind != 0 {
 			// Fix source for bind mounts.
-			m.Source = filepath.Join(where, m.Source)
+			source, err := safeJoin(where, m.Source)
+			if err != nil {
+				msg := fmt.Sprintf("skip mount %s: invalid source %s: %v", origTarget, m.Source, err)
+				if isCriticalMount(origTarget) {
+					return warnings, fmt.Errorf("cannot mount critical %s: %w", origTarget, err)
+				}
+				log.Warn(msg)
+				warnings = append(warnings, msg)
+				continue
+			}
+			m.Source = source
 
 			// Ensure the source directory exists for bind mounts.
 			if err := os.MkdirAll(m.Source, m.Chmod); err != nil {
@@ -174,11 +237,19 @@ func writeMounts(mounts []mount.MountPoint, where string) ([]string, error) {
 			continue
 		}
 
-		if strings.HasPrefix(m.Target, "/") {
-			// Fix target for /sysroot mounts.
-			// Normally, all mountpoints must be relative to /sysroot.
-			m.Target = filepath.Join(where, m.Target)
+		// Fix target for /sysroot mounts. Normally, all mountpoints
+		// must be relative to /sysroot.
+		target, err := safeJoin(where, m.Target)
+		if err != nil {
+			msg := fmt.Sprintf("skip mount %s: invalid target %s: %v", origTarget, m.Target, err)
+			if isCriticalMount(origTarget) {
+				return warnings, fmt.Errorf("cannot mount critical %s: %w", origTarget, err)
+			}
+			log.Warn(msg)
+			warnings = append(warnings, msg)
+			continue
 		}
+		m.Target = target
 
 		log.WithField("mountpoint", m).Trace()
 		if err := mount.Mount(m); err != nil {
@@ -207,7 +278,10 @@ func writeShadows(shadows []passwd.Shadow, where string) error {
 	defer log.Trace("end")
 
 	for _, s := range shadows {
-		dst := filepath.Join(where, fmt.Sprintf("/run/credstore/passwd.hashed-password.%s", s.Name))
+		dst, err := safeJoin(where, fmt.Sprintf("/run/credstore/passwd.hashed-password.%s", s.Name))
+		if err != nil {
+			return fmt.Errorf("invalid credential path: %w", err)
+		}
 		if err := ensureWriteFile(dst, fmt.Appendf(nil, "%s", s.Password), 0o400, 0, 0); err != nil {
 			return fmt.Errorf("cannot write credential %s: %w", dst, err)
 		}
@@ -215,7 +289,10 @@ func writeShadows(shadows []passwd.Shadow, where string) error {
 		// Drop-in for systemd-sysusers.service to ImportCredential.
 		// The "root" user is already defined by the service itself.
 		if s.Name != "root" {
-			dst = filepath.Join(where, fmt.Sprintf("/run/systemd/system/systemd-sysusers.service.d/10-import-credential-%s.conf", s.Name))
+			dst, err = safeJoin(where, fmt.Sprintf("/run/systemd/system/systemd-sysusers.service.d/10-import-credential-%s.conf", s.Name))
+			if err != nil {
+				return fmt.Errorf("invalid drop-in path: %w", err)
+			}
 			if err := ensureWriteFile(dst, fmt.Appendf(nil, "[Service]\nImportCredential=passwd.hashed-password.%s\n", s.Name), 0o644, 0, 0); err != nil {
 				return fmt.Errorf("cannot write drop-in %s: %w", dst, err)
 			}
@@ -233,7 +310,10 @@ func writeGroups(groups []passwd.Group, where string) error {
 	defer log.Trace("end")
 
 	for _, g := range groups {
-		dst := filepath.Join(where, fmt.Sprintf("/run/sysusers.d/group-%s.conf", g.Name))
+		dst, err := safeJoin(where, fmt.Sprintf("/run/sysusers.d/group-%s.conf", g.Name))
+		if err != nil {
+			return fmt.Errorf("invalid group configuration path: %w", err)
+		}
 		data := fmt.Appendf(nil, "g %s %d\n", g.Name, g.GID)
 		for _, u := range g.UserList {
 			data = fmt.Appendf(data, "m %s %s\n", u, g.Name)
@@ -255,7 +335,10 @@ func writeUsers(users []passwd.User, where string) error {
 
 	for _, u := range users {
 		// Create sysusers.d configuration file to create the user.
-		dst := filepath.Join(where, fmt.Sprintf("/run/sysusers.d/user-%s.conf", u.Name))
+		dst, err := safeJoin(where, fmt.Sprintf("/run/sysusers.d/user-%s.conf", u.Name))
+		if err != nil {
+			return fmt.Errorf("invalid user configuration path: %w", err)
+		}
 		data := fmt.Appendf(nil, "u %s %d:%d \"%s\" %s %s\n", u.Name, u.UID, u.GID, u.Gecos, u.Home, u.Shell)
 		if err := ensureWriteFile(dst, data, 0o644, 0, 0); err != nil {
 			return fmt.Errorf("cannot write sysusers.d configuration %s: %w", dst, err)
@@ -267,8 +350,10 @@ func writeUsers(users []passwd.User, where string) error {
 		if u.Home == "/" || u.Home == "" {
 			continue
 		}
-		dst = filepath.Join(where, fmt.Sprintf("/run/tmpfiles.d/home-%s.conf", u.Name))
-		data = fmt.Appendf(nil, "d %s 0750 %d %d\n", u.Home, u.UID, u.GID)
+		dst, err = safeJoin(where, fmt.Sprintf("/run/tmpfiles.d/home-%s.conf", u.Name))
+		if err != nil {
+			return fmt.Errorf("invalid tmpfiles configuration path: %w", err)
+		}
 		if err := ensureWriteFile(dst, data, 0o644, 0, 0); err != nil {
 			return fmt.Errorf("cannot write tmpfiles configuration %s: %w", dst, err)
 		}
@@ -285,7 +370,10 @@ func writeLinks(links []sysroot.Link, where string) error {
 	defer log.Trace("end")
 
 	for _, l := range links {
-		dst := filepath.Join(where, l.Path)
+		dst, err := safeJoin(where, l.Path)
+		if err != nil {
+			return err
+		}
 		if err := common.CreateSymlink(
 			dst,
 			l.Target,
@@ -309,7 +397,10 @@ func writeDirectories(directories []sysroot.Directory, where string) error {
 	defer log.Trace("end")
 
 	for _, d := range directories {
-		dst := filepath.Join(where, d.Path)
+		dst, err := safeJoin(where, d.Path)
+		if err != nil {
+			return err
+		}
 
 		// `overwrite: true` empties the directory, as documented. Never
 		// empty a mountpoint: its content belongs to another filesystem.
@@ -365,7 +456,10 @@ func writeFiles(files []sysroot.File, where string) error {
 	defer log.Trace("end")
 
 	for _, f := range files {
-		dst := filepath.Join(where, f.Filename)
+		dst, err := safeJoin(where, f.Filename)
+		if err != nil {
+			return err
+		}
 
 		// If overwrite == false and file exists, skip it.
 		if !f.Overwrite && common.IsPathExists(dst) {

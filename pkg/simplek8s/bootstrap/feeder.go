@@ -44,8 +44,32 @@ func appendWarning(warnings *[]string, format string, args ...any) {
 	*warnings = append(*warnings, msg)
 }
 
-func isAbsPath(p string) bool {
-	return p != "" && filepath.IsAbs(p)
+// isSafeAbsPath reports whether p is an absolute, clean-enough path that
+// stays inside the new root. ".." components are rejected instead of being
+// silently resolved, and "/" itself is not a valid entry path.
+func isSafeAbsPath(p string) bool {
+	if p == "" || !filepath.IsAbs(p) || filepath.Clean(p) == "/" {
+		return false
+	}
+	if strings.ContainsAny(p, "\x00\n\r") {
+		return false
+	}
+	for _, part := range strings.Split(p, "/") {
+		if part == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+// isReservedMountTarget reports whether mounting over p would hide a
+// filesystem that the initrd has already prepared.
+func isReservedMountTarget(p string) bool {
+	switch filepath.Clean(p) {
+	case "/", "/usr", "/run", "/dev", "/proc", "/sys":
+		return true
+	}
+	return false
 }
 
 // validName accepts the characters used by useradd/sysusers for user and
@@ -590,8 +614,8 @@ func feedByBootstrapConfigLinks(sysroot *sr.Sysroot, config Config, warnings *[]
 	}
 
 	for _, link := range config.Storage.Links {
-		if !isAbsPath(link.Path) {
-			appendWarning(warnings, "skip link with non-absolute path %q", link.Path)
+		if !isSafeAbsPath(link.Path) {
+			appendWarning(warnings, "skip link with invalid path %q", link.Path)
 			continue
 		}
 		if link.Target == "" {
@@ -640,8 +664,8 @@ func feedByBootstrapConfigDirectories(sysroot *sr.Sysroot, config Config, warnin
 	}
 
 	for _, directory := range config.Storage.Directories {
-		if !isAbsPath(directory.Path) {
-			appendWarning(warnings, "skip directory with non-absolute path %q", directory.Path)
+		if !isSafeAbsPath(directory.Path) {
+			appendWarning(warnings, "skip directory with invalid path %q", directory.Path)
 			continue
 		}
 		// By default, UID and GID from own process.
@@ -711,8 +735,8 @@ func feedByBootstrapConfigFiles(sysroot *sr.Sysroot, config Config, warnings *[]
 
 	for _, file := range config.Storage.Files {
 		filename := file.Path
-		if !isAbsPath(filename) {
-			appendWarning(warnings, "skip file with non-absolute path %q", filename)
+		if !isSafeAbsPath(filename) {
+			appendWarning(warnings, "skip file with invalid path %q", filename)
 			continue
 		}
 		isOverwrite := common.Get(file.Overwrite, false)
@@ -799,7 +823,7 @@ func feedByBootstrapConfigMounts(sysroot *sr.Sysroot, config Config, warnings *[
 	}
 
 	for _, m := range config.Storage.Mounts {
-		if m.What == "" || !isAbsPath(m.Where) {
+		if m.What == "" || !isSafeAbsPath(m.Where) || isReservedMountTarget(m.Where) {
 			appendWarning(warnings, "skip mount with invalid what %q where %q", m.What, m.Where)
 			continue
 		}

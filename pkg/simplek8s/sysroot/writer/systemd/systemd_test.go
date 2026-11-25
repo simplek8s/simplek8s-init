@@ -19,6 +19,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/simplek8s/simplek8s-init/pkg/linux/passwd"
@@ -181,5 +182,65 @@ func TestWriteDirectoriesKeepsContentsWithoutOverwrite(t *testing.T) {
 	}
 	if _, err := os.Stat(keep); err != nil {
 		t.Fatalf("content must be kept without overwrite: %v", err)
+	}
+}
+
+func TestSafeJoin(t *testing.T) {
+	where := t.TempDir()
+
+	tests := []struct {
+		name    string
+		path    string
+		wantErr bool
+	}{
+		{name: "absolute inside", path: "/etc/app", wantErr: false},
+		{name: "dotdot escapes", path: "/../etc/passwd", wantErr: true},
+		{name: "root", path: "/", wantErr: true},
+		{name: "relative", path: "etc/app", wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := safeJoin(where, tt.path)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("safeJoin() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if err == nil && !strings.HasPrefix(got, where+string(os.PathSeparator)) {
+				t.Fatalf("safeJoin() = %q outside %q", got, where)
+			}
+		})
+	}
+}
+
+func TestSafeJoinRejectsSymlinkComponents(t *testing.T) {
+	where := t.TempDir()
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(where, "escape")); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, path := range []string{"/escape", "/escape/file"} {
+		if _, err := safeJoin(where, path); err == nil {
+			t.Errorf("safeJoin(%q) accepted a symlink component", path)
+		}
+	}
+}
+
+func TestWriteGroupsRejectsSymlinkedOutputDirectory(t *testing.T) {
+	where := t.TempDir()
+	outside := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(where, "run"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(where, "run", "sysusers.d")); err != nil {
+		t.Fatal(err)
+	}
+
+	err := writeGroups([]passwd.Group{{Name: "escaped", GID: os.Getgid()}}, where)
+	if err == nil {
+		t.Fatal("writeGroups accepted a symlinked output directory")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "group-escaped.conf")); !os.IsNotExist(err) {
+		t.Fatalf("writeGroups created a file outside the new root, stat err: %v", err)
 	}
 }

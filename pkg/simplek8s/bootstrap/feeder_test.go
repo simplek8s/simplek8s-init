@@ -358,3 +358,52 @@ func TestFeedSysrootRejectsInvalidNames(t *testing.T) {
 		t.Fatal("valid group was dropped")
 	}
 }
+
+func TestFeedSysrootRejectsUnsafePaths(t *testing.T) {
+	config := bootstrap.Config{
+		Version: bootstrap.ConfigVersion1,
+		Storage: &bootstrap.Storage{
+			Mounts: []bootstrap.Mount{
+				{What: "/dev/sda1", Where: "/"},
+				{What: "/dev/sda1", Where: "/usr"},
+				{What: "/dev/sda1", Where: "/../var"},
+				{What: "/dev/sda1", Where: "/var/data"},
+			},
+			Links: []bootstrap.Link{
+				{Path: "/../../etc/evil", Target: "/etc/passwd"},
+				{Path: "/etc/oklink", Target: "/root/ok"},
+			},
+			Directories: []bootstrap.Directory{
+				{Path: "/../etc/evildir"},
+				{Path: "/etc/okdir"},
+			},
+			Files: []bootstrap.File{
+				{Path: "/../../etc/passwd", Content: pointy.String("x")},
+				{Path: "/", Content: pointy.String("x")},
+				{Path: "/etc/../shadow", Content: pointy.String("x")},
+				{Path: "/etc/okfile", Content: pointy.String("x")},
+			},
+		},
+	}
+
+	sysroot := &sr.Sysroot{}
+	if err := bootstrap.FeedSysrootByBootstrapConfig(sysroot, config); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(sysroot.Mounts) != 1 || sysroot.Mounts[0].Target != "/var/data" {
+		t.Fatalf("unexpected mounts: %+v", sysroot.Mounts)
+	}
+	if len(sysroot.Links) != 1 || sysroot.Links[0].Path != "/etc/oklink" {
+		t.Fatalf("unexpected links: %+v", sysroot.Links)
+	}
+	if len(sysroot.Directories) != 1 || sysroot.Directories[0].Path != "/etc/okdir" {
+		t.Fatalf("unexpected directories: %+v", sysroot.Directories)
+	}
+	for _, f := range sysroot.Files {
+		if f.Filename == "/etc/okfile" {
+			return
+		}
+	}
+	t.Fatalf("valid file missing; files: %+v", sysroot.Files)
+}

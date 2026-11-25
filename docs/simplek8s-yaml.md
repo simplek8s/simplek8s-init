@@ -60,6 +60,11 @@ The file `simplek8s.yaml` is a YAML document conforming to the following specifi
       Default is the current running process uid:gid.
     - _`permissions`_ (string): Default is "0664".
 
+> `what` for bind mounts, `where`, and storage `path` values are resolved inside the
+> new root. Existing symlink components are rejected so a path cannot escape to
+> the initramfs filesystem before switchroot. Symlink `target` values are still
+> stored verbatim as documented above.
+
 ### Minimal example
 
 ```yaml
