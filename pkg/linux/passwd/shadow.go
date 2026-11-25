@@ -17,7 +17,6 @@ package passwd
 import (
 	"errors"
 	"fmt"
-	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -61,12 +60,16 @@ type Shadow struct {
 	Reserved *int
 }
 
-// Calculate how many days there are between now and 1970.
+// numberOfDaysSince1970 returns the whole number of UTC days since the
+// epoch, as stored in /etc/shadow. Partial days are rounded down.
+func numberOfDaysSince1970(now time.Time) int {
+	return int(now.Unix() / 86400)
+}
+
+// getNumberOfDaysFrom1970 calculates how many whole days there are between
+// now and 1970.
 func getNumberOfDaysFrom1970() int {
-	beginning := time.Unix(0, 0)
-	diff := time.Since(beginning)
-	days := math.Ceil(diff.Hours() / 24)
-	return int(days)
+	return numberOfDaysSince1970(time.Now())
 }
 
 // NewShadow creates a Shadow with safe default values.

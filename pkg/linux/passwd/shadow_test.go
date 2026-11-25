@@ -16,7 +16,6 @@ package passwd
 
 import (
 	"fmt"
-	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -26,16 +25,10 @@ import (
 )
 
 func TestShadow_GetNumberOfDaysFrom1970(t *testing.T) {
-	var seconds, minutes, hours float64
-	seconds = float64(time.Now().Unix())
-	minutes = seconds / 60
-	hours = minutes / 60
-	days := math.Ceil(hours / 24)
+	want := int(time.Now().Unix() / 86400)
 
-	got := getNumberOfDaysFrom1970()
-
-	if int(days) != got {
-		t.Errorf("want: %f, got %d", days, got)
+	if got := getNumberOfDaysFrom1970(); got != want {
+		t.Errorf("want: %d, got %d", want, got)
 	}
 }
 
@@ -224,5 +217,22 @@ func TestUnmarshalShadow_AtoiCoverage(t *testing.T) {
 		t.Run(f.name+"_empty", func(t *testing.T) { runEmpty(t, f) })
 		t.Run(f.name+"_invalid", func(t *testing.T) { runInvalid(t, f, i) })
 		t.Run(f.name+"_valid", func(t *testing.T) { runValid(t, f, i) })
+	}
+}
+
+func TestNumberOfDaysSince1970(t *testing.T) {
+	tests := []struct {
+		when time.Time
+		want int
+	}{
+		{time.Unix(0, 0), 0},
+		{time.Date(1970, 1, 1, 23, 59, 59, 0, time.UTC), 0},
+		{time.Date(1970, 1, 2, 0, 0, 0, 0, time.UTC), 1},
+		{time.Date(2025, 1, 1, 12, 0, 0, 0, time.UTC), 20089},
+	}
+	for _, tt := range tests {
+		if got := numberOfDaysSince1970(tt.when); got != tt.want {
+			t.Fatalf("numberOfDaysSince1970(%s) = %d, want %d", tt.when, got, tt.want)
+		}
 	}
 }
