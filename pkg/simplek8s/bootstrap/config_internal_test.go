@@ -1,0 +1,47 @@
+// Copyright 2025 José Luis Salvador Rufo <salvador.joseluis@gmail.com>
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package bootstrap
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func countOpenFDs(t *testing.T) int {
+	t.Helper()
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Skipf("cannot inspect /proc/self/fd: %v", err)
+	}
+	return len(entries)
+}
+
+func TestScanDeviceForYamlDoesNotLeakFDs(t *testing.T) {
+	diskImage := filepath.Join(t.TempDir(), "disk.img")
+	if err := os.WriteFile(diskImage, make([]byte, 1024*1024), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	before := countOpenFDs(t)
+	for i := 0; i < 10; i++ {
+		scanDeviceForYaml(diskImage)
+	}
+	after := countOpenFDs(t)
+
+	if after-before > 1 {
+		t.Fatalf("scanDeviceForYaml leaked %d file descriptors", after-before)
+	}
+}

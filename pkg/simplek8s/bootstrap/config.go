@@ -198,6 +198,7 @@ func scanDeviceForYaml(device string) (int, string, []byte, error) {
 		log.WithField("diskErr", err).Debug()
 		return 0, "", nil, err
 	}
+	defer disk.Close()
 
 	nPartitions := 0
 	if pt, err := disk.GetPartitionTable(); err != nil {
