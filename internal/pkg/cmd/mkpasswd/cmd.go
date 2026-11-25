@@ -57,9 +57,12 @@ func CmdFn() error {
 		isRandom = true
 	}
 
-	var pwd string
+	var (
+		pwd string
+		err error
+	)
 	if isRandom {
-		pwd, err := generateshadow.GeneratePwd()
+		pwd, err = generateshadow.GeneratePwd()
 		if err != nil {
 			return err
 		}
