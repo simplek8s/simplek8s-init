@@ -298,15 +298,15 @@ func preserveOwnership(fi fs.FileInfo, dst string, opt *CopyOptions) error {
 
 // preserveMode applies the source permission bits including the
 // special ones (setuid/setgid/sticky), which FileInfo.Perm()
-// strips. Symlinks, devices, fifos and sockets keep whatever
-// the creation path gave them (symlinks have no own mode on
-// Linux). Explicit DirPerm/FilePerm overrides replace the
+// strips. Symlinks and sockets are skipped (symlinks have no own
+// mode on Linux and sockets are not copied). FIFOs and device
+// nodes need the explicit chmod because mkfifo/mknod apply the
+// umask. Explicit DirPerm/FilePerm overrides replace the
 // rwxrwxrwx part but never drop special bits. It must run
 // after preserveOwnership: chown clears setuid/setgid.
 func preserveMode(fi fs.FileInfo, dst string, opt *CopyOptions) error {
 	mode := fi.Mode()
-	if mode&os.ModeSymlink != 0 || mode&os.ModeDevice != 0 ||
-		mode&os.ModeNamedPipe != 0 || mode&os.ModeSocket != 0 {
+	if mode&os.ModeSymlink != 0 || mode&os.ModeSocket != 0 {
 		return nil
 	}
 	perm := mode.Perm()

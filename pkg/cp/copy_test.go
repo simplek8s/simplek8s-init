@@ -482,15 +482,29 @@ func Test_preserveMode_overrides_keep_special_bits(t *testing.T) {
 	}
 }
 
-func Test_preserveMode_skips_special_files(t *testing.T) {
+func Test_preserveMode_handles_special_files(t *testing.T) {
 	// No such dst on disk: a nil error proves no chmod was attempted.
 	fi := fakeFileInfo{name: "l", mode: fs.ModeSymlink | 0777}
 	if err := preserveMode(fi, filepath.Join(t.TempDir(), "nope"), &CopyOptions{}); err != nil {
 		t.Fatalf("symlinks must be skipped, got: %v", err)
 	}
-	fi = fakeFileInfo{name: "f", mode: fs.ModeDevice | 0600}
-	if err := preserveMode(fi, filepath.Join(t.TempDir(), "nope"), &CopyOptions{}); err != nil {
-		t.Fatalf("devices must be skipped, got: %v", err)
+
+	// FIFOs and device nodes are created with umask applied; their mode
+	// must be enforced afterwards.
+	dst := filepath.Join(t.TempDir(), "fifo")
+	if err := os.WriteFile(dst, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fi = fakeFileInfo{name: "f", mode: fs.ModeNamedPipe | 0o660}
+	if err := preserveMode(fi, dst, &CopyOptions{}); err != nil {
+		t.Fatalf("fifo mode must be applied, got: %v", err)
+	}
+	st, err := os.Stat(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode().Perm() != 0o660 {
+		t.Fatalf("mode = %#o, want 0660", st.Mode().Perm())
 	}
 }
 
