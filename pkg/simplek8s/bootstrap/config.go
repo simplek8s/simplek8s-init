@@ -261,10 +261,16 @@ func unmarshal(yamlContent []byte) (*Config, error) {
 		Version: ConfigVersion1,
 	}
 
-	if err := yaml.Unmarshal(yamlContent, config); err != nil {
+	if err := yaml.UnmarshalWithOptions(yamlContent, config, yaml.Strict()); err != nil {
 		log.WithFields(log.Fields{
 			"content": string(yamlContent),
 		}).Warn(err)
+		return nil, err
+	}
+
+	if config.Version != ConfigVersion1 {
+		err := fmt.Errorf("unsupported simplek8s config version %q, want %q", config.Version, ConfigVersion1)
+		log.Warn(err)
 		return nil, err
 	}
 

@@ -336,3 +336,17 @@ func Test_getYamlContent(t *testing.T) {
 	// 	})
 	// }
 }
+
+func TestUnmarshalRejectsUnknownFields(t *testing.T) {
+	_, err := unmarshal([]byte("version: \"1\"\nuserss:\n  - name: admin\n"))
+	if err == nil {
+		t.Fatal("expected an error for an unknown field")
+	}
+}
+
+func TestUnmarshalRejectsUnsupportedVersion(t *testing.T) {
+	_, err := unmarshal([]byte("version: \"2\"\n"))
+	if err == nil {
+		t.Fatal("expected an error for an unsupported version")
+	}
+}
