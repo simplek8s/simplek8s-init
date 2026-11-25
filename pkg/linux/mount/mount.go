@@ -160,7 +160,12 @@ func Mount(mount MountPoint) error {
 	}
 
 	// unix.Mount requires FSType, it can not be empty or auto.
-	if mount.Source != "" && mount.Source != "none" && (mount.Fstype == "" || mount.Fstype == "auto") {
+	// Bind, move and remount operations do not refer to a filesystem on a
+	// block device: trying to autodetect one (ex: a directory bind source)
+	// fails before reaching mount(2).
+	if mount.Flags&(MountFlagBind|MountFlagMove|MountFlagRemount) == 0 &&
+		mount.Source != "" && mount.Source != "none" &&
+		(mount.Fstype == "" || mount.Fstype == "auto") {
 		fstype, err := blkidDetectFileSystem(mount.Source)
 		if err != nil {
 			return fmt.Errorf("cannot fetch filesystem type from %s: %w", mount.Source, err)

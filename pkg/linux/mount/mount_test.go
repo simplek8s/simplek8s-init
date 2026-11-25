@@ -551,3 +551,52 @@ func containsHelper(s, substr string) bool {
 	}
 	return false
 }
+
+func TestMount_SkipsFstypeAutodetectionForSpecialMounts(t *testing.T) {
+	tests := []struct {
+		name  string
+		flags MountFlag
+	}{
+		{"bind", MountFlagBind},
+		{"rbind", MountFlagRBind},
+		{"move", MountFlagMove},
+		{"remount", MountFlagRemount},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setupMocks()
+			defer resetMocks()
+
+			detected := false
+			mockBlkidDetectFilesystem = func(device string) (string, error) {
+				detected = true
+				return "", errors.New("must not be called")
+			}
+
+			var capturedFstype string
+			mockSysMount = func(source, target, fstype string, flags uintptr, data string) error {
+				capturedFstype = fstype
+				return nil
+			}
+
+			source := t.TempDir()
+			err := Mount(MountPoint{
+				Target: t.TempDir(),
+				Chmod:  0755,
+				Source: source,
+				Fstype: "",
+				Flags:  tt.flags,
+			})
+			if err != nil {
+				t.Fatalf("Mount() error = %v, want nil", err)
+			}
+			if detected {
+				t.Fatal("filesystem autodetection must be skipped")
+			}
+			if capturedFstype != "" {
+				t.Fatalf("fstype = %q, want empty", capturedFstype)
+			}
+		})
+	}
+}
