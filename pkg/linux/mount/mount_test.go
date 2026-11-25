@@ -342,9 +342,9 @@ func TestUnmount_Success(t *testing.T) {
 		t.Errorf("Unmount() error = %v, want nil", err)
 	}
 
-	// Verify directory was removed
-	if _, err := os.Stat(target); !os.IsNotExist(err) {
-		t.Error("target directory was not removed")
+	// The mountpoint directory must stay in place.
+	if _, err := os.Stat(target); err != nil {
+		t.Errorf("target directory must be kept: %v", err)
 	}
 }
 
@@ -369,7 +369,7 @@ func TestUnmount_SysUnmountFails(t *testing.T) {
 	}
 }
 
-func TestUnmount_RemoveFails(t *testing.T) {
+func TestUnmount_KeepsNonEmptyDirectory(t *testing.T) {
 	setupMocks()
 	defer resetMocks()
 
