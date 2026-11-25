@@ -601,6 +601,12 @@ func feedByBootstrapConfigUsers(sysroot *sr.Sysroot, config Config, warnings *[]
 						return a.Path == b.Path
 					})
 					sysroot.Files = common.UpdateOrAppend(sysroot.Files, sr.File{
+						// Seeding, not a source of truth: an existing
+						// authorized_keys on a persistent /var is left
+						// untouched, so keys added by hand survive a
+						// reboot. Rotating a key from simplek8s.yaml
+						// means removing the stale file once; the next
+						// boot seeds it again.
 						Overwrite: false,
 						Filename:  path.Join(sshDir, "authorized_keys"),
 						Content:   content,
