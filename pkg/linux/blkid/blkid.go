@@ -88,7 +88,7 @@ func DetectFileSystem(device string) (string, error) {
 		detectF2FS,
 		detectFAT,
 		detectGFS,
-		detectHFSPlusJournaled, // Must be before HFS.
+		detectHFSPlus, // Must be before HFS.
 		detectHFS,
 		detectHPFS,
 		detectUDF, // Must be before ISO9660.
@@ -293,47 +293,40 @@ func detectF2FS(file *os.File) string {
 
 // detectNILFS detects NILFS2.
 func detectNILFS(file *os.File) string {
-	buf := make([]byte, 4096)
-	file.Seek(0, 0)
-	file.Read(buf)
+	buf := make([]byte, 2)
 
-	// NILFS2 magic number at offset 0x0: 0x3434 ("NILFS")
-	if len(buf) > 1 && string(buf[0:2]) == "\x34\x34" {
+	// Superblock at 0x400; s_magic follows s_rev_level and
+	// s_minor_rev_level (4+2 bytes).
+	if _, err := file.ReadAt(buf, 0x400+6); err != nil {
+		return ""
+	}
+	if binary.LittleEndian.Uint16(buf) == 0x3434 {
 		return "nilfs2"
 	}
 	return ""
 }
 
-// detectHFSPlusJournaled detects HFS+ with journaling.
-func detectHFSPlusJournaled(file *os.File) string {
-	buf := make([]byte, 512)
-
-	// HFS+ superblock at offset 1024
-	file.Seek(1024, 0)
-	file.Read(buf)
-
-	if len(buf) >= 3 {
-		sig := string(buf[1:4])
-		if sig == "H+J" { // HFS+ Journaled
-			return "hfsplusj"
-		}
+// detectHFSPlus detects HFS+ (journaled or not). The volume
+// header starts at offset 1024 and the signature is its first field.
+func detectHFSPlus(file *os.File) string {
+	buf := make([]byte, 2)
+	if _, err := file.ReadAt(buf, 1024); err != nil {
+		return ""
+	}
+	if sig := string(buf); sig == "H+" || sig == "HX" {
+		return "hfsplus"
 	}
 	return ""
 }
 
-// detectHFS detects HFS/HFS+.
+// detectHFS detects the old HFS filesystem.
 func detectHFS(file *os.File) string {
-	buf := make([]byte, 512)
-
-	// HFS signature at offset 1024: "H+" or "HX".
-	file.Seek(1024, 0)
-	file.Read(buf)
-
-	if len(buf) > 1 {
-		sig := string(buf[1:3])
-		if sig == "H+" || sig == "HX" {
-			return "hfs"
-		}
+	buf := make([]byte, 2)
+	if _, err := file.ReadAt(buf, 1024); err != nil {
+		return ""
+	}
+	if string(buf) == "BD" {
+		return "hfs"
 	}
 	return ""
 }
@@ -341,25 +334,47 @@ func detectHFS(file *os.File) string {
 // detectExFAT detects exFAT.
 func detectExFAT(file *os.File) string {
 	buf := make([]byte, 512)
-
+	if _, err := file.ReadAt(buf, 0); err != nil {
+		return ""
+	}
 	// exFAT signature at offset 3.
-	file.Seek(0x3, 0)
-	file.Read(buf)
-
-	if len(buf) > 10 && string(buf[3:11]) == "EXFAT   " {
+	if string(buf[3:11]) == "EXFAT   " {
 		return "exfat"
 	}
 	return ""
 }
 
-// detectZFS detects ZFS.
+// detectZFS detects ZFS member devices by inspecting the nvlist headers
+// of the four vdev labels.
 func detectZFS(file *os.File) string {
-	buf := make([]byte, 512)
-	file.Seek(0, 0)
-	file.Read(buf)
+	const (
+		vdevLabelSize   = 256 * 1024
+		vdevLabels      = 4
+		vdevLabelNvpair = 16 * 1024
+		zfsMinDevSize   = 64 << 20
+	)
+	st, err := file.Stat()
+	if err != nil || st.Size() < zfsMinDevSize {
+		return ""
+	}
+	size := st.Size()
+	blkAlign := size % vdevLabelSize
 
-	// ZFS uberblock magic at offset 0x38 (little-endian 0x00bab10c)
-	if len(buf) > 0x3B && string(buf[0x38:0x3C]) == string([]byte{0x0c, 0xb1, 0xba, 0x00}) {
+	for l := 0; l < vdevLabels; l++ {
+		offset := int64(l) * vdevLabelSize
+		if l >= vdevLabels/2 {
+			offset += size - vdevLabels*vdevLabelSize - blkAlign
+		}
+		offset += vdevLabelNvpair
+
+		buf := make([]byte, 16)
+		if _, err := file.ReadAt(buf, offset); err != nil {
+			continue
+		}
+		// XDR encoding, valid endianness, non-zero first nvpair size.
+		if buf[0] != 0x1 || buf[1] > 0x1 || binary.BigEndian.Uint32(buf[12:16]) == 0 {
+			continue
+		}
 		return "zfs"
 	}
 	return ""
@@ -367,14 +382,13 @@ func detectZFS(file *os.File) string {
 
 // detectISO9660 detects ISO9660 (CD/DVD).
 func detectISO9660(file *os.File) string {
-	buf := make([]byte, 2048)
+	buf := make([]byte, 6)
 
-	// Primary Volume Descriptor at sector 16 (0x8000), +1.
-	file.Seek(0x8001, 0)
-	file.Read(buf)
-
-	// ISO9660 magic at offset 1: "CD001"
-	if len(buf) > 6 && string(buf[1:6]) == "CD001" {
+	// Primary Volume Descriptor at sector 16 (0x8000): type + "CD001".
+	if _, err := file.ReadAt(buf, 0x8000); err != nil {
+		return ""
+	}
+	if buf[0] == 1 && string(buf[1:6]) == "CD001" {
 		return "iso9660"
 	}
 	return ""
@@ -382,13 +396,14 @@ func detectISO9660(file *os.File) string {
 
 // detectUDF detects UDF (Universal Disk Format, DVDs/optical media).
 func detectUDF(file *os.File) string {
-	buf := make([]byte, 8)
+	buf := make([]byte, 6)
 
-	// Primary Volume Descriptor at sector 256 (0x20000), type 1
-	file.Seek(0x20000, 0)
-	file.Read(buf)
-
-	if len(buf) >= 8 && string(buf[1:6]) == "CD001" {
+	// Volume Recognition Sequence at sector 16 (0x8000).
+	if _, err := file.ReadAt(buf, 0x8000); err != nil {
+		return ""
+	}
+	switch string(buf[1:6]) {
+	case "BEA01", "BOOT2", "NSR02", "NSR03", "TEA01", "CDW02":
 		return "udf"
 	}
 	return ""
@@ -597,11 +612,10 @@ func detectROMFS(file *os.File) string {
 // detectUBIFS detects UBIFS (Unsorted Block Image FS) on flash devices.
 func detectUBIFS(file *os.File) string {
 	buf := make([]byte, 4)
-	// UBIFS superblock magic at start of the volume: 0x06101830
-	file.Seek(0, 0)
-	file.Read(buf)
-
-	if len(buf) >= 4 && binary.LittleEndian.Uint32(buf) == 0x06101830 {
+	if _, err := file.ReadAt(buf, 0); err != nil {
+		return ""
+	}
+	if binary.LittleEndian.Uint32(buf) == 0x06101831 {
 		return "ubifs"
 	}
 	return ""
@@ -610,11 +624,12 @@ func detectUBIFS(file *os.File) string {
 // detectJFFS2 detects JFFS2 (Journaling Flash FS).
 func detectJFFS2(file *os.File) string {
 	buf := make([]byte, 2)
-	// JFFS2 magic at start of block: 0x1985
-	file.Seek(0, 0)
-	file.Read(buf)
-
-	if len(buf) >= 2 && binary.LittleEndian.Uint16(buf) == 0x1985 {
+	if _, err := file.ReadAt(buf, 0); err != nil {
+		return ""
+	}
+	// JFFS2 stores 0x1985 big-endian; the swapped value means a
+	// wrong-endian image but is still JFFS2.
+	if binary.BigEndian.Uint16(buf) == 0x1985 || binary.LittleEndian.Uint16(buf) == 0x1985 {
 		return "jffs2"
 	}
 	return ""
