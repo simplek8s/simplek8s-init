@@ -16,6 +16,7 @@
 package simpleinit
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -225,7 +226,14 @@ func createSysroot(where string) error {
 	// warnings. Only a real fetch/parse error adds 83-fetch-error files.
 	cfgPath, config, err := bootstrap.GetConfig(time.Duration(timeout) * time.Second)
 	fetchErr := err
-	if err != nil {
+	if errors.Is(err, bootstrap.ErrConfigTimeout) {
+		reason := fmt.Sprintf("simplek8s.yaml not found within %ds", timeout)
+		fmt.Printf("%s. Booting a non persistent session...\n", reason)
+		log.Warn(reason)
+		// No extra issue.d entry: writeNonPersistentSession already
+		// banners the non persistent session, and the reason is a boot
+		// diagnostic that belongs in the kernel log.
+	} else if err != nil {
 		log.Warnf("cannot fetch bootstrap config: %v", err)
 	} else if config != nil {
 		fmt.Printf("Found simplek8s.yaml at: %s\n", cfgPath)

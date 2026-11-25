@@ -18,6 +18,7 @@ package bootstrap
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -44,6 +45,10 @@ const (
 	// The file lives on a FAT partition and is parsed in the initramfs.
 	MaxConfigSize = 1 << 20 // 1 MiB
 )
+
+// ErrConfigTimeout means no simplek8s.yaml appeared before the rootwait
+// window expired.
+var ErrConfigTimeout = errors.New("simplek8s.yaml search timed out")
 
 type Group struct {
 	GID    *int   `yaml:",omitempty"`
@@ -318,9 +323,9 @@ func getFromBlockDevices(ctx context.Context) (string, []byte, error) {
 	for {
 		select {
 		case <-ctx.Done():
-			// Context was canceled or deadline exceeded.
-			log.Debug(ctx.Err())
-			return "", nil, nil
+			// Context was canceled or deadline exceeded: no config found
+			// within the rootwait window.
+			return "", nil, fmt.Errorf("%w after the rootwait window: %v", ErrConfigTimeout, ctx.Err())
 
 		default:
 			// Get all block devices.
@@ -367,25 +372,22 @@ func GetConfig(timeout time.Duration) (string, *Config, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	select {
-	case <-ctx.Done():
-		// Context was canceled or deadline exceeded.
-		log.Debug(ctx.Err())
-		return "", nil, nil
+	if err := ctx.Err(); err != nil {
+		return "", nil, fmt.Errorf("%w: %v", ErrConfigTimeout, err)
+	}
 
-	default:
-		// TODO: Fetch from URLs (static and kernel args):
-		// 		 https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instancedata-data-retrieval.html
-		// 		 http://169.254.169.254/latest/user-data
-		//		 https://cloudinit.readthedocs.io/en/latest/reference/datasources/nocloud.html
+	// TODO: Fetch from URLs (static and kernel args):
+	// 		 https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instancedata-data-retrieval.html
+	// 		 http://169.254.169.254/latest/user-data
+	//		 https://cloudinit.readthedocs.io/en/latest/reference/datasources/nocloud.html
 
-		if where, data, err := getFromBlockDevices(ctx); err != nil {
-			log.Error(err)
-			return "", nil, err
-		} else if data != nil {
-			config, err := unmarshal(data)
-			return where, config, err
-		}
+	where, data, err := getFromBlockDevices(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	if data == nil {
 		return "", nil, nil
 	}
+	config, err := unmarshal(data)
+	return where, config, err
 }

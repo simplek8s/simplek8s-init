@@ -16,9 +16,11 @@ package bootstrap
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func countOpenFDs(t *testing.T) int {
@@ -56,5 +58,12 @@ func TestReadConfigFileSizeLimit(t *testing.T) {
 	tooBig := bytes.Repeat([]byte("a"), MaxConfigSize+1)
 	if _, err := readConfigFile(bytes.NewReader(tooBig)); err == nil {
 		t.Fatal("expected an error for an oversized file")
+	}
+}
+
+func TestGetConfigReportsTimeout(t *testing.T) {
+	_, _, err := GetConfig(-time.Second)
+	if !errors.Is(err, ErrConfigTimeout) {
+		t.Fatalf("GetConfig() error = %v, want ErrConfigTimeout", err)
 	}
 }
