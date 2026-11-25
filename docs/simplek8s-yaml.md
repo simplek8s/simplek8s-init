@@ -6,29 +6,36 @@ The file `simplek8s.yaml` is a YAML document conforming to the following specifi
 
 > All fields marked in italic are optional. Deprecated fields are struck through.
 
-- `version` (string): Currently must be `1`.
+- `version` (string): Must be `1`. Unsupported versions and unknown fields are
+  rejected, so a typo cannot silently produce a partial configuration.
 - _`users`_ (list of objects):
-  - `name` (string): User name.
+  - `name` (string): User name. Names are restricted to letters, digits,
+    `_`, `-` and `.`, and may not start with `-` or `.`.
   - _`password_hash`_ (string): Default is "x".
   - **Deprecated**: ~~_`passwordHash`_~~ (string): Default is "x".
   - _`ssh_authorized_keys`_ (list of string): Default is none.
   - **Deprecated**: ~~_`sshAuthorizedKeys`_~~ (list of string): Default is none.
-  - _`uid`_ (int): Default is next unused uid.
-  - _`gid`_ (int): Default is the same value of uid.
+  - _`uid`_ (int): Default is the next unused uid (999 downwards for system
+    users, 1000 upwards otherwise).
+  - _`gid`_ (int): Default is the user's own group, created with the next
+    unused gid, or an existing group with the same name.
   - _`groups`_ (list of string): Default is none.
   - _`system`_ (boolean): UID default value will be more or equal than 1000 if
     it is false. Default is false.
   - _`gecos`_ (string): User description. Default is empty.
 - _`groups`_ (list of objects):
-  - `name` (string): Group name.
+  - `name` (string): Group name, with the same restrictions as user names.
   - _`gid`_ (int): Group Id. Default is next unused gid.
   - _`system`_ (boolean): GID default value will be more or equal than 1000 if
     it is false. Default is false.
 - _`storage`_ (object):
   - _`mounts`_ (list of objects):
-    - `what` (string): Device or path.
-    - `where` (string): Target mount point path.
-    - _`type`_ (string): Filesystem type. Default is "auto".
+    - `what` (string): Device or path. Paths used by bind mounts must be
+      absolute.
+    - `where` (string): Target mount point path. Absolute, without `..`;
+      `/`, `/usr`, `/run`, `/dev`, `/proc` and `/sys` are reserved.
+    - _`type`_ (string): Filesystem type. Default is "auto" for device
+      sources; it is ignored for `bind`/`move`/`remount` operations.
     - _`options`_ (string): Comma-separated mount options in `mount(8)`/fstab
       style. Default is `"defaults"` (no-op).
       Known flags (`ro`, `rw`, `nosuid`, `nodev`, `noexec`, `bind`, `rbind`,
@@ -46,19 +53,21 @@ The file `simplek8s.yaml` is a YAML document conforming to the following specifi
     - _`hard`_ (boolean): Default is false.
   - _`directories`_ (list of objects):
     - _`overwrite`_ (boolean): Default is false.
-    - `path` (string)
+    - `path` (string): Absolute, without `..`.
     - _`owner`_ (string): "user:group" or "uid:gid"; the group is mandatory.
       Default is the current process uid:gid.
-    - _`permissions`_ (string): Default is "0775".
+    - _`permissions`_ (string): Default is "0775". Special bits (`4755`,
+      `2755`, `1777`) are supported.
   - _`files`_ (list of objects):
     - _`overwrite`_ (boolean): Default is false.
-    - `path` (string)
+    - `path` (string): Absolute, without `..`.
     - _`encoding`_ (string): Default is empty.
-      If it is "b64" `content` will be decoded as Base64.
+      If it is "b64" `content` will be decoded as Base64. Any other value is
+      rejected.
     - _`content`_ (string): Default is empty.
     - _`owner`_ (string): "user:group" or "uid:gid"; the group is mandatory.
       Default is the current running process uid:gid.
-    - _`permissions`_ (string): Default is "0664".
+    - _`permissions`_ (string): Default is "0664". Special bits are supported.
 
 > `what` for bind mounts, `where`, and storage `path` values are resolved inside the
 > new root. Existing symlink components are rejected so a path cannot escape to
@@ -141,7 +150,7 @@ storage:
       owner: root:root
       permissions: "0770"
 
-    - overwrite: true # This flag will empty the `/root/will_empty_dir` directory
+    - overwrite: true # Empty `/root/will_empty_dir` (mountpoints are never emptied)
       path: /root/will_empty_dir
       owner: root:root
       permissions: "0775"

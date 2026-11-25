@@ -101,7 +101,7 @@ flowchart TD
     A["systemd (PID1)"]
     A --> B[systemd-sysusers creates users/groups]
     A --> C[systemd-tmpfiles creates home directories]
-    A --> D[Start simplek8s-wizard]
+    A --> D[Start core services]
     A --> E[Greetings with the root password when simplek8s.yaml is not found]
 ```
 
@@ -112,4 +112,5 @@ flowchart TD
 | `systemd-sysusers`       | Creates users and groups from `simplek8s.yaml`.  |
 | `systemd-tmpfiles`       | Creates home directories and runtime dirs.       |
 | `simplek8s.yaml` missing | Show in the login banner the generated root pwd. |
+| `simplek8s.yaml` timeout | Boot live and note the timeout in `/run/issue.d`. |
 | Core services            | Downloads and launches `simplek8s-wizard`.       |
