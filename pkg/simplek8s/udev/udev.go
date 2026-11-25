@@ -32,6 +32,9 @@ const timeout = 5 * time.Second
 var (
 	mu        sync.Mutex
 	populated bool
+
+	// populateDevFn can be mocked in tests.
+	populateDevFn = populateDev
 )
 
 // PopulateDev populates the /dev directory with necessary devices.
@@ -47,7 +50,7 @@ func PopulateDev() error {
 		return nil
 	}
 
-	if err := populateDev(); err != nil {
+	if err := populateDevFn(); err != nil {
 		return err
 	}
 
