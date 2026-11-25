@@ -44,6 +44,12 @@ func createUsr(where string) error {
 	// Mount `${where}/usr` mountpoint.
 	mUsr := mount.Mountpoints.Usr
 	mUsr.Target = where
+	// The template is nosuid, but the setuid userland lives in /usr:
+	// /usr/bin/su (4755, simplek8s-buildroot's package/busybox-su) reads
+	// /etc/shadow to verify the root password, so the setuid bit must be
+	// honoured or every login fails closed. MS_NODEV stays: no device
+	// node belongs in /usr.
+	mUsr.Flags &^= mount.MountFlagNoSUID
 	if err := mount.Mount(mUsr); err != nil {
 		return fmt.Errorf("cannot mount %s: %w", mUsr.Target, err)
 	}
@@ -64,11 +70,13 @@ func createUsr(where string) error {
 		}
 	}
 
-	// Remount `${where}/usr` as RO.
+	// Remount `${where}/usr` as RO with the flags it was mounted with:
+	// MS_REMOUNT re-derives the per-mount flags (nosuid, nodev, noexec,
+	// ...) from the arguments, so the ones not passed here are cleared.
 	if err := mount.Mount(mount.MountPoint{
 		Target: where,
-		Chmod:  mount.Mountpoints.Usr.Chmod,
-		Flags:  mount.MountFlagRemount | mount.MountFlagReadOnly,
+		Chmod:  mUsr.Chmod,
+		Flags:  mount.MountFlagRemount | mount.MountFlagReadOnly | mUsr.Flags,
 	}); err != nil {
 		return fmt.Errorf("cannot remount as RO %s: %w", where, err)
 	}
