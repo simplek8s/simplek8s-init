@@ -162,54 +162,61 @@ func createSysroot(where string) error {
 			},
 			// Binds from /var.
 			{
-				Target: "/etc",
-				Chmod:  0o755,
-				Source: "/var/etc",
-				Fstype: "none",
-				Flags:  mount.MountFlagRBind,
-				Data:   "",
+				Target:       "/etc",
+				Chmod:        0o755,
+				Source:       "/var/etc",
+				Fstype:       "none",
+				Flags:        mount.MountFlagRBind,
+				Data:         "",
+				CreateSource: true,
 			}, {
-				Target: "/home",
-				Chmod:  0o755,
-				Source: "/var/home",
-				Fstype: "none",
-				Flags:  mount.MountFlagRBind,
-				Data:   "",
+				Target:       "/home",
+				Chmod:        0o755,
+				Source:       "/var/home",
+				Fstype:       "none",
+				Flags:        mount.MountFlagRBind,
+				Data:         "",
+				CreateSource: true,
 			}, {
-				Target: "/mnt",
-				Chmod:  0o755,
-				Source: "/var/mnt",
-				Fstype: "none",
-				Flags:  mount.MountFlagRBind,
-				Data:   "",
+				Target:       "/mnt",
+				Chmod:        0o755,
+				Source:       "/var/mnt",
+				Fstype:       "none",
+				Flags:        mount.MountFlagRBind,
+				Data:         "",
+				CreateSource: true,
 			}, {
-				Target: "/opt",
-				Chmod:  0o755,
-				Source: "/var/opt",
-				Fstype: "none",
-				Flags:  mount.MountFlagRBind,
-				Data:   "",
+				Target:       "/opt",
+				Chmod:        0o755,
+				Source:       "/var/opt",
+				Fstype:       "none",
+				Flags:        mount.MountFlagRBind,
+				Data:         "",
+				CreateSource: true,
 			}, {
-				Target: "/root",
-				Chmod:  0o755,
-				Source: "/var/root",
-				Fstype: "none",
-				Flags:  mount.MountFlagRBind,
-				Data:   "",
+				Target:       "/root",
+				Chmod:        0o755,
+				Source:       "/var/root",
+				Fstype:       "none",
+				Flags:        mount.MountFlagRBind,
+				Data:         "",
+				CreateSource: true,
 			}, {
-				Target: "/usr/libexec/kubernetes",
-				Chmod:  0o755,
-				Source: "/var/usr/libexec/kubernetes",
-				Fstype: "none",
-				Flags:  mount.MountFlagRBind,
-				Data:   "",
+				Target:       "/usr/libexec/kubernetes",
+				Chmod:        0o755,
+				Source:       "/var/usr/libexec/kubernetes",
+				Fstype:       "none",
+				Flags:        mount.MountFlagRBind,
+				Data:         "",
+				CreateSource: true,
 			}, {
-				Target: "/usr/local",
-				Chmod:  0o755,
-				Source: "/var/usr/local",
-				Fstype: "none",
-				Flags:  mount.MountFlagRBind,
-				Data:   "",
+				Target:       "/usr/local",
+				Chmod:        0o755,
+				Source:       "/var/usr/local",
+				Fstype:       "none",
+				Flags:        mount.MountFlagRBind,
+				Data:         "",
+				CreateSource: true,
 			},
 		},
 	}
@@ -229,20 +236,19 @@ func createSysroot(where string) error {
 	// Show feedback to user about fetching simplek8s.yaml.
 	fmt.Printf("Fetching simplek8s.yaml... (%ds)\n", timeout)
 
-	// Retrive SimpleK8s bootstrap config.
-	// Live real (err==nil, config==nil) boots non-persistent without extra
-	// warnings. Only a real fetch/parse error adds 83-fetch-error files.
+	// Retrieve SimpleK8s bootstrap config. A missing config is not an error:
+	// it boots a live session. An expired rootwait window and real failures
+	// (unreadable, invalid, oversized) become boot warnings, which the writer
+	// renders on the login banner.
 	cfgPath, config, err := bootstrap.GetConfig(time.Duration(timeout) * time.Second)
-	fetchErr := err
 	if errors.Is(err, bootstrap.ErrConfigTimeout) {
 		reason := fmt.Sprintf("simplek8s.yaml not found within %ds", timeout)
 		fmt.Printf("%s. Booting a non persistent session...\n", reason)
 		log.Warn(reason)
-		// No extra issue.d entry: writeNonPersistentSession already
-		// banners the non persistent session, and the reason is a boot
-		// diagnostic that belongs in the kernel log.
+		sr.Warnings = append(sr.Warnings, reason)
 	} else if err != nil {
 		log.Warnf("cannot fetch bootstrap config: %v", err)
+		sr.Warnings = append(sr.Warnings, fmt.Sprintf("simplek8s.yaml: %v", err))
 	} else if config != nil {
 		fmt.Printf("Found simplek8s.yaml at: %s\n", cfgPath)
 		mounts := 0
@@ -257,30 +263,6 @@ func createSysroot(where string) error {
 		}
 	} else {
 		fmt.Println("simplek8s.yaml not found. Booting a non persistent session...")
-	}
-
-	if fetchErr != nil {
-		sr.Files = common.UpdateOrAppend(sr.Files, sysroot.File{
-			Overwrite: true,
-			Filename:  "/run/simplek8s/fetch-error.log",
-			Content:   []byte(fetchErr.Error() + "\n"),
-			Mode:      0o400,
-			UID:       0,
-			GID:       0,
-		}, func(a, b sysroot.File) bool {
-			return a.Filename == b.Filename
-		})
-		banner := "\n\\e{red}simplek8s.yaml fetch failed, booting live. See /run/simplek8s/fetch-error.log\\e{reset}\n"
-		sr.Files = common.UpdateOrAppend(sr.Files, sysroot.File{
-			Overwrite: true,
-			Filename:  "/run/issue.d/83-fetch-error.issue",
-			Content:   []byte(banner),
-			Mode:      0o644,
-			UID:       0,
-			GID:       0,
-		}, func(a, b sysroot.File) bool {
-			return a.Filename == b.Filename
-		})
 	}
 
 	if simplek8s.IsDebug() {

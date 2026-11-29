@@ -15,6 +15,7 @@
 package systemd
 
 import (
+	"bytes"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -22,8 +23,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/simplek8s/simplek8s-init/pkg/linux/mount"
 	"github.com/simplek8s/simplek8s-init/pkg/linux/passwd"
 	"github.com/simplek8s/simplek8s-init/pkg/simplek8s/sysroot"
+	log "github.com/sirupsen/logrus"
 )
 
 func TestEnsureWriteFile(t *testing.T) {
@@ -122,7 +125,7 @@ func TestWriteDirectoriesEnforcesMode(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err := writeDirectories([]sysroot.Directory{{
+	_, err := writeDirectories([]sysroot.Directory{{
 		Path: "/etc/app", Mode: 0o770, UID: os.Getuid(), GID: os.Getgid(),
 	}}, where)
 	if err != nil {
@@ -139,6 +142,7 @@ func TestWriteDirectoriesEnforcesMode(t *testing.T) {
 }
 
 func TestWriteDirectoriesOverwriteEmpties(t *testing.T) {
+	stubMountTargets(t)
 	where := t.TempDir()
 	dst := filepath.Join(where, "srv", "data")
 	if err := os.MkdirAll(dst, 0o755); err != nil {
@@ -148,11 +152,14 @@ func TestWriteDirectoriesOverwriteEmpties(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err := writeDirectories([]sysroot.Directory{{
+	warnings, err := writeDirectories([]sysroot.Directory{{
 		Overwrite: true, Path: "/srv/data", Mode: 0o755, UID: os.Getuid(), GID: os.Getgid(),
 	}}, where)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(warnings) != 0 {
+		t.Fatalf("warnings = %v, want none", warnings)
 	}
 
 	if _, err := os.Stat(filepath.Join(dst, "old.txt")); !os.IsNotExist(err) {
@@ -174,7 +181,7 @@ func TestWriteDirectoriesKeepsContentsWithoutOverwrite(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err := writeDirectories([]sysroot.Directory{{
+	_, err := writeDirectories([]sysroot.Directory{{
 		Path: "/srv/data", Mode: 0o755, UID: os.Getuid(), GID: os.Getgid(),
 	}}, where)
 	if err != nil {
@@ -348,5 +355,337 @@ func TestEnsureBindSourceCreatesFileOrDirectory(t *testing.T) {
 	}
 	if !info.IsDir() {
 		t.Fatal("source for a directory bind was created as a file")
+	}
+}
+
+func TestWriteWarningsIssue(t *testing.T) {
+	issue := func(t *testing.T, warnings []string) string {
+		t.Helper()
+		sr := &sysroot.Sysroot{Warnings: warnings}
+		writeWarnings(sr)
+		for _, f := range sr.Files {
+			if f.Filename == "/run/issue.d/79-warnings.issue" {
+				if f.Mode != 0o644 {
+					t.Fatalf("mode = %v, want 0644", f.Mode)
+				}
+				return string(f.Content)
+			}
+		}
+		return ""
+	}
+
+	t.Run("no warnings, no banner", func(t *testing.T) {
+		sr := &sysroot.Sysroot{}
+		writeWarnings(sr)
+		if len(sr.Files) != 0 {
+			t.Fatalf("files = %d, want none", len(sr.Files))
+		}
+	})
+
+	t.Run("one bullet per warning", func(t *testing.T) {
+		got := issue(t, []string{"file skipped: invalid owner", "mount /home skipped: no device"})
+		want := "\n\\e{yellow}Warnings:\\e{reset}\n" +
+			"- file skipped: invalid owner\n" +
+			"- mount /home skipped: no device\n"
+		if got != want {
+			t.Fatalf("issue = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("caps the list", func(t *testing.T) {
+		got := issue(t, []string{"1", "2", "3", "4", "5", "6", "7"})
+		if !strings.Contains(got, "- and 2 more (see dmesg)\n") {
+			t.Fatalf("issue = %q, want the overflow line", got)
+		}
+		if strings.Contains(got, "- 6\n") || strings.Contains(got, "- 7\n") {
+			t.Fatalf("issue = %q, want at most five bullets", got)
+		}
+	})
+
+	t.Run("wraps long warnings", func(t *testing.T) {
+		got := issue(t, []string{strings.Repeat("word ", 40)})
+
+		lines := 0
+		for _, line := range strings.Split(got, "\n") {
+			if line == "" || strings.HasPrefix(line, "\\e{") {
+				continue
+			}
+			lines++
+			if len(line) > warningsWidth {
+				t.Fatalf("line %q is %d bytes, want <= %d", line, len(line), warningsWidth)
+			}
+			if strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "  ") {
+				t.Fatalf("continuation line %q wants a two-space indent", line)
+			}
+		}
+		if lines < 2 {
+			t.Fatalf("long warning was not wrapped: %q", got)
+		}
+	})
+}
+
+// stubMountTargets replaces the mount targets seen by the writer: checking for
+// a mounted descendant must not need a privileged mount.
+func stubMountTargets(t *testing.T, targets ...string) {
+	t.Helper()
+	orig := mountTargets
+	mountTargets = func() ([]string, error) { return targets, nil }
+	t.Cleanup(func() { mountTargets = orig })
+}
+
+// stubMounts replaces mount(2) and udev, so writeMounts can be exercised
+// without privileges. It returns the mountpoints that reached mount(2).
+func stubMounts(t *testing.T) *[]mount.MountPoint {
+	t.Helper()
+	origMount, origDev := sysMount, populateDev
+	mounted := &[]mount.MountPoint{}
+	sysMount = func(m mount.MountPoint) error {
+		*mounted = append(*mounted, m)
+		return nil
+	}
+	populateDev = func() error { return nil }
+	t.Cleanup(func() { sysMount, populateDev = origMount, origDev })
+	return mounted
+}
+
+func TestWriteDirectoriesSkipsEmptyingMountedDescendant(t *testing.T) {
+	where := t.TempDir()
+	dst := filepath.Join(where, "srv", "data")
+	if err := os.MkdirAll(filepath.Join(dst, "mnt"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	keep := filepath.Join(dst, "mnt", "keep.txt")
+	if err := os.WriteFile(keep, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// The destination is not a mountpoint, but it contains one: emptying it
+	// would recursively delete the contents of the mounted child.
+	stubMountTargets(t, filepath.Join(dst, "mnt"))
+
+	warnings, err := writeDirectories([]sysroot.Directory{{
+		Overwrite: true, Path: "/srv/data", Mode: 0o755, UID: os.Getuid(), GID: os.Getgid(),
+	}}, where)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "not emptied") {
+		t.Fatalf("warnings = %v, want the skipped emptying", warnings)
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatalf("content under a mounted descendant must be kept: %v", err)
+	}
+}
+
+func TestWriteDirectoriesSkipsEmptyingWhenMountTableUnavailable(t *testing.T) {
+	where := t.TempDir()
+	dst := filepath.Join(where, "srv", "data")
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	keep := filepath.Join(dst, "keep.txt")
+	if err := os.WriteFile(keep, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	orig := mountTargets
+	mountTargets = func() ([]string, error) { return nil, os.ErrPermission }
+	t.Cleanup(func() { mountTargets = orig })
+
+	warnings, err := writeDirectories([]sysroot.Directory{{
+		Overwrite: true, Path: "/srv/data", Mode: 0o755, UID: os.Getuid(), GID: os.Getgid(),
+	}}, where)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "cannot inspect mountpoints") {
+		t.Fatalf("warnings = %v, want fail-closed warning", warnings)
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatalf("content must be preserved when mountpoints cannot be inspected: %v", err)
+	}
+}
+
+func TestWriteMountsDoesNotCreateUserSource(t *testing.T) {
+	mounted := stubMounts(t)
+	where := t.TempDir()
+
+	warnings, err := writeMounts([]mount.MountPoint{{
+		Target: "/srv/data", Chmod: 0o755, Source: "/srv/backing", Fstype: "none", Flags: mount.MountFlagBind,
+	}}, where)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(warnings) != 1 {
+		t.Fatalf("warnings = %v, want the skipped mount", warnings)
+	}
+	if _, err := os.Stat(filepath.Join(where, "srv", "backing")); !os.IsNotExist(err) {
+		t.Fatalf("a user supplied bind source must not be created, stat err: %v", err)
+	}
+	if len(*mounted) != 0 {
+		t.Fatalf("mountpoints = %v, want none", *mounted)
+	}
+}
+
+func TestWriteMountsFailsOnCriticalMissingSource(t *testing.T) {
+	stubMounts(t)
+	where := t.TempDir()
+
+	_, err := writeMounts([]mount.MountPoint{{
+		Target: "/etc", Chmod: 0o755, Source: "/var/etc", Fstype: "none", Flags: mount.MountFlagRBind,
+	}}, where)
+	if err == nil {
+		t.Fatal("expected a boot error for the critical /etc mount")
+	}
+	if _, serr := os.Stat(filepath.Join(where, "var", "etc")); !os.IsNotExist(serr) {
+		t.Fatalf("the source of a user supplied mount must not be created, stat err: %v", serr)
+	}
+}
+
+func TestWriteMountsCreatesBuiltInSource(t *testing.T) {
+	mounted := stubMounts(t)
+	where := t.TempDir()
+
+	warnings, err := writeMounts([]mount.MountPoint{{
+		Target: "/home", Chmod: 0o755, Source: "/var/home", Fstype: "none",
+		Flags: mount.MountFlagRBind, CreateSource: true,
+	}}, where)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(warnings) != 0 {
+		t.Fatalf("warnings = %v, want none", warnings)
+	}
+	if _, err := os.Stat(filepath.Join(where, "var", "home")); err != nil {
+		t.Fatalf("built-in backing directory was not created: %v", err)
+	}
+	if len(*mounted) != 1 {
+		t.Fatalf("mountpoints = %v, want one", *mounted)
+	}
+	got := (*mounted)[0]
+	if got.Source != filepath.Join(where, "var", "home") || got.Target != filepath.Join(where, "home") {
+		t.Fatalf("mounted %s at %s, want the paths inside %s", got.Source, got.Target, where)
+	}
+}
+
+func TestWriteMountsValidatesTargetBeforeSource(t *testing.T) {
+	stubMounts(t)
+	where := t.TempDir()
+
+	warnings, err := writeMounts([]mount.MountPoint{{
+		Target: "/../escape", Chmod: 0o755, Source: "/var/etc", Fstype: "none",
+		Flags: mount.MountFlagRBind, CreateSource: true,
+	}}, where)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "invalid target") {
+		t.Fatalf("warnings = %v, want the invalid target", warnings)
+	}
+	if _, err := os.Stat(filepath.Join(where, "var", "etc")); !os.IsNotExist(err) {
+		t.Fatalf("an invalid target must not create its source, stat err: %v", err)
+	}
+}
+
+func TestWriteOrdersDirectoriesThenFilesThenLinks(t *testing.T) {
+	oldChown := osChown
+	osChown = func(string, int, int) error { return nil }
+	t.Cleanup(func() { osChown = oldChown })
+	stubMounts(t)
+
+	where := t.TempDir()
+	binDir := filepath.Join(where, "usr", "local", "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stale := filepath.Join(binDir, "stale")
+	if err := os.WriteFile(stale, []byte("stale"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	sr := &sysroot.Sysroot{
+		// The config file keeps the session persistent: a random root
+		// password is not what this test is about.
+		Files: []sysroot.File{
+			{
+				Overwrite: true, Filename: "/run/simplek8s/simplek8s.yaml", Content: []byte("x"),
+				Mode: 0o400, UID: os.Getuid(), GID: os.Getgid(),
+			}, {
+				Overwrite: true, Filename: "/usr/bin/tool", Content: []byte("x"),
+				Mode: 0o755, UID: os.Getuid(), GID: os.Getgid(),
+			},
+		},
+		Directories: []sysroot.Directory{{
+			Overwrite: true, Path: "/usr/local/bin", Mode: 0o755, UID: os.Getuid(), GID: os.Getgid(),
+		}},
+		// The hard link needs the file written above, and both links live
+		// inside the directory emptied above.
+		Links: []sysroot.Link{{
+			Overwrite: true, Path: "/usr/local/bin/tool", Target: "/usr/bin/tool",
+			UID: os.Getuid(), GID: os.Getgid(), Hard: true,
+		}, {
+			Overwrite: true, Path: "/usr/local/bin/tool-link", Target: "tool",
+			UID: os.Getuid(), GID: os.Getgid(),
+		}},
+	}
+	if err := Write(sr, where); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("overwrite directory was not emptied, stat err: %v", err)
+	}
+	wantInfo, err := os.Stat(filepath.Join(where, "usr", "bin", "tool"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotInfo, err := os.Stat(filepath.Join(binDir, "tool"))
+	if err != nil {
+		t.Fatalf("hard link was not created: %v", err)
+	}
+	if !os.SameFile(wantInfo, gotInfo) {
+		t.Fatal("hard link does not point to the file declared under files")
+	}
+	if _, err := os.Lstat(filepath.Join(binDir, "tool-link")); err != nil {
+		t.Fatalf("link was erased by the overwrite directory: %v", err)
+	}
+}
+
+func TestSensitiveValuesAreNotLogged(t *testing.T) {
+	logger := log.StandardLogger()
+	oldOut, oldLevel, oldFormatter, oldChown := logger.Out, logger.Level, logger.Formatter, osChown
+	var output bytes.Buffer
+	logger.SetOutput(&output)
+	logger.SetLevel(log.TraceLevel)
+	logger.SetFormatter(&log.TextFormatter{DisableTimestamp: true, DisableColors: true})
+	osChown = func(string, int, int) error { return nil }
+	t.Cleanup(func() {
+		logger.SetOutput(oldOut)
+		logger.SetLevel(oldLevel)
+		logger.SetFormatter(oldFormatter)
+		osChown = oldChown
+	})
+
+	where := t.TempDir()
+	secrets := []string{"file-content-secret", "shadow-hash-secret", "group-password-secret", "user-password-secret"}
+	if err := ensureWriteFile(filepath.Join(where, "plain-secret"), []byte(secrets[0]), 0o600, os.Getuid(), os.Getgid()); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeShadows([]passwd.Shadow{{Name: "alice", Password: secrets[1]}}, where); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeGroups([]passwd.Group{{Name: "staff", Password: secrets[2], GID: os.Getgid()}}, where); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeUsers([]passwd.User{{Name: "alice", Password: secrets[3], UID: os.Getuid(), GID: os.Getgid(), Home: "/", Shell: "/bin/false"}}, where); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFiles([]sysroot.File{{Filename: "/etc/private", Content: []byte(secrets[0]), Mode: 0o600, UID: os.Getuid(), GID: os.Getgid()}}, where); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, secret := range secrets {
+		if strings.Contains(output.String(), secret) {
+			t.Fatalf("trace log leaked sensitive value %q: %s", secret, output.String())
+		}
 	}
 }

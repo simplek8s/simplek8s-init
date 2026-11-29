@@ -212,8 +212,17 @@ func getGIDByName(groups []passwd.Group, name string) *int {
 	return nil
 }
 
-// getUIDGIDFromString parses an owner as "user:group" or "uid:gid". It
-// returns ok=false for anything else, including an owner without a group:
+// rootName is the reserved owner name. The initramfs always runs as root and
+// uid/gid 0 always exist in the new filesystem, so "root" resolves as an owner
+// even when simplek8s.yaml does not declare the root user or group. Any other
+// undeclared name is still rejected.
+const rootName = "root"
+
+// getUIDGIDFromString parses an owner as "user:group" or "uid:gid". The names
+// are resolved against the users and groups declared in simplek8s.yaml, except
+// for the reserved name "root" (see rootName), which always resolves to 0.
+//
+// It returns ok=false for anything else, including an owner without a group:
 // guessing the group (the user's primary GID, or root for a bare uid) would
 // silently widen access to a file that may hold a credential.
 func getUIDGIDFromString(owner string, groups []passwd.Group, users []passwd.User) (uid int, gid int, ok bool) {
@@ -230,6 +239,9 @@ func getUIDGIDFromString(owner string, groups []passwd.Group, users []passwd.Use
 			return 0, 0, false
 		}
 		uid = value
+	} else if ids[0] == rootName {
+		// Reserved: resolves even when root is not declared.
+		uid = 0
 	} else {
 		found := false
 		for i := range users {
@@ -249,6 +261,11 @@ func getUIDGIDFromString(owner string, groups []passwd.Group, users []passwd.Use
 			return 0, 0, false
 		}
 		return uid, value, true
+	}
+
+	if ids[1] == rootName {
+		// Reserved: resolves even when root is not declared.
+		return uid, 0, true
 	}
 	value := getGIDByName(groups, ids[1])
 	if value == nil {
@@ -273,18 +290,19 @@ func updateOrAppendFile(files []sr.File, file sr.File) []sr.File {
 func feedByBootstrapConfigGroupsWithGIDs(config Config, sysroot *sr.Sysroot, warnings *[]string) {
 	// First, create user defined groups with proper GIDs.
 	for _, group := range config.Groups {
-		// Skip empty or invalid group names.
-		if group.Name == "" {
-			appendWarning(warnings, "skip group with empty name")
-			continue
-		}
-		if !isValidName(group.Name) {
-			appendWarning(warnings, "skip group with invalid name %q", group.Name)
+		// Skip groups owned by the pass for generated GIDs: it validates the
+		// name, and warning here too would print the same line twice.
+		if group.GID == nil {
 			continue
 		}
 
-		// Skip groups without GIDs.
-		if group.GID == nil {
+		// Skip empty or invalid group names.
+		if group.Name == "" {
+			appendWarning(warnings, "group skipped: empty name")
+			continue
+		}
+		if !isValidName(group.Name) {
+			appendWarning(warnings, "group %q skipped: invalid name", group.Name)
 			continue
 		}
 
@@ -302,15 +320,11 @@ func feedByBootstrapConfigGroupsWithGIDs(config Config, sysroot *sr.Sysroot, war
 // already defined.
 //
 // Example: create the "root" group for the "root" user.
-func feedByBootstrapConfigGroupsFromUsers(config Config, sysroot *sr.Sysroot, warnings *[]string) {
+func feedByBootstrapConfigGroupsFromUsers(config Config, sysroot *sr.Sysroot) {
 	for _, user := range config.Users {
-		// Skip empty or invalid usernames.
-		if user.Name == "" {
-			appendWarning(warnings, "skip user with empty name")
-			continue
-		}
-		if !isValidName(user.Name) {
-			appendWarning(warnings, "skip user with invalid name %q", user.Name)
+		// Invalid users are reported by feedByBootstrapConfigUsers, which
+		// owns their validation.
+		if user.Name == "" || !isValidName(user.Name) {
 			continue
 		}
 
@@ -351,18 +365,19 @@ func feedByBootstrapConfigGroupsFromUsers(config Config, sysroot *sr.Sysroot, wa
 // Groups with empty names will be skipped with a warning.
 func feedByBootstrapConfigGroupsWithoutGIDs(config Config, sysroot *sr.Sysroot, warnings *[]string) {
 	for _, group := range config.Groups {
-		// Skip empty or invalid group names.
-		if group.Name == "" {
-			appendWarning(warnings, "skip group with empty name")
-			continue
-		}
-		if !isValidName(group.Name) {
-			appendWarning(warnings, "skip group with invalid name %q", group.Name)
+		// Skip groups owned by the pass for explicit GIDs: it validates the
+		// name, and warning here too would print the same line twice.
+		if group.GID != nil {
 			continue
 		}
 
-		// Skip groups with proper GIDs.
-		if group.GID != nil {
+		// Skip empty or invalid group names.
+		if group.Name == "" {
+			appendWarning(warnings, "group skipped: empty name")
+			continue
+		}
+		if !isValidName(group.Name) {
+			appendWarning(warnings, "group %q skipped: invalid name", group.Name)
 			continue
 		}
 
@@ -383,14 +398,11 @@ func feedByBootstrapConfigGroupsWithoutGIDs(config Config, sysroot *sr.Sysroot, 
 }
 
 func feedByBootstrapConfigGroups(sysroot *sr.Sysroot, config Config, warnings *[]string) {
-	log.WithFields(log.Fields{
-		"sysroot": sysroot,
-		"config":  config,
-	}).Trace("start")
+	log.Trace("start")
 	defer log.Trace("end")
 
 	feedByBootstrapConfigGroupsWithGIDs(config, sysroot, warnings)
-	feedByBootstrapConfigGroupsFromUsers(config, sysroot, warnings)
+	feedByBootstrapConfigGroupsFromUsers(config, sysroot)
 	feedByBootstrapConfigGroupsWithoutGIDs(config, sysroot, warnings)
 
 	// Sort groups by its GIDs.
@@ -479,20 +491,17 @@ func determineGecos(user User) string {
 // Invalid entries are skipped with a warning so a single typo cannot
 // take the whole boot down.
 func feedByBootstrapConfigUsers(sysroot *sr.Sysroot, config Config, warnings *[]string) {
-	log.WithFields(log.Fields{
-		"sysroot": sysroot,
-		"config":  config,
-	}).Trace("start")
+	log.Trace("start")
 	defer log.Trace("end")
 
 	for _, user := range config.Users {
 		// Skip empty or invalid usernames.
 		if user.Name == "" {
-			appendWarning(warnings, "skip user with empty name")
+			appendWarning(warnings, "user skipped: empty name")
 			continue
 		}
 		if !isValidName(user.Name) {
-			appendWarning(warnings, "skip user with invalid name %q", user.Name)
+			appendWarning(warnings, "user %q skipped: invalid name", user.Name)
 			continue
 		}
 
@@ -553,7 +562,7 @@ func feedByBootstrapConfigUsers(sysroot *sr.Sysroot, config Config, warnings *[]
 				return group.Name == groupName
 			})
 			if i < 0 {
-				appendWarning(warnings, "skip unknown group %q for user %q", groupName, user.Name)
+				appendWarning(warnings, "group %q skipped: unknown for user %q", groupName, user.Name)
 				continue
 			}
 			// Try to update an already defined group.
@@ -581,7 +590,7 @@ func feedByBootstrapConfigUsers(sysroot *sr.Sysroot, config Config, warnings *[]
 		// Set the SSH Authorized keys.
 		if len(user.SSHAuthorizedKeys) > 0 {
 			if home == "/" {
-				appendWarning(warnings, "skip ssh_authorized_keys for system user %q without a home directory", user.Name)
+				appendWarning(warnings, "user %q kept without ssh keys: no home directory", user.Name)
 			} else {
 				content := []byte{}
 				for _, sshPublicKey := range user.SSHAuthorizedKeys {
@@ -623,10 +632,7 @@ func feedByBootstrapConfigUsers(sysroot *sr.Sysroot, config Config, warnings *[]
 }
 
 func feedByBootstrapConfigLinks(sysroot *sr.Sysroot, config Config, warnings *[]string) {
-	log.WithFields(log.Fields{
-		"sysroot": sysroot,
-		"config":  config,
-	}).Trace("start")
+	log.Trace("start")
 	defer log.Trace("end")
 
 	if config.Storage == nil || config.Storage.Links == nil {
@@ -635,11 +641,11 @@ func feedByBootstrapConfigLinks(sysroot *sr.Sysroot, config Config, warnings *[]
 
 	for _, link := range config.Storage.Links {
 		if !isSafeAbsPath(link.Path) {
-			appendWarning(warnings, "skip link with invalid path %q", link.Path)
+			appendWarning(warnings, "link skipped: invalid path %q", link.Path)
 			continue
 		}
 		if link.Target == "" {
-			appendWarning(warnings, "skip link %q with empty target", link.Path)
+			appendWarning(warnings, "link %q skipped: empty target", link.Path)
 			continue
 		}
 		// By default, UID and GID from own process.
@@ -650,13 +656,24 @@ func feedByBootstrapConfigLinks(sysroot *sr.Sysroot, config Config, warnings *[]
 			var ok bool
 			uid, gid, ok = getUIDGIDFromString(*link.Owner, sysroot.Groups, sysroot.Users)
 			if !ok {
-				appendWarning(warnings, "skip link %q: invalid owner %q", link.Path, *link.Owner)
+				appendWarning(warnings, "link %q skipped: invalid owner %q (want user:group)", link.Path, *link.Owner)
 				continue
 			}
 		}
 
 		isOverwrite := common.Get(link.Overwrite, false)
 		isHard := common.Get(link.Hard, false)
+
+		// A hard link target is a path inside the new filesystem, not a
+		// path relative to the link's directory, so it must be absolute
+		// and stay inside the new root. Symlink targets are left alone:
+		// relative targets are resolved by the kernel at use time.
+		// Skipping the entry keeps one bad link from aborting the writer
+		// for every other entry.
+		if isHard && !isSafeAbsPath(link.Target) {
+			appendWarning(warnings, "link %q skipped: invalid hard link target %q (want an absolute path without \"..\")", link.Path, link.Target)
+			continue
+		}
 
 		sysroot.Links = common.UpdateOrAppend(sysroot.Links, sr.Link{
 			Overwrite: isOverwrite,
@@ -673,10 +690,7 @@ func feedByBootstrapConfigLinks(sysroot *sr.Sysroot, config Config, warnings *[]
 }
 
 func feedByBootstrapConfigDirectories(sysroot *sr.Sysroot, config Config, warnings *[]string) {
-	log.WithFields(log.Fields{
-		"sysroot": sysroot,
-		"config":  config,
-	}).Trace("start")
+	log.Trace("start")
 	defer log.Trace("end")
 
 	if config.Storage == nil || config.Storage.Directories == nil {
@@ -685,7 +699,7 @@ func feedByBootstrapConfigDirectories(sysroot *sr.Sysroot, config Config, warnin
 
 	for _, directory := range config.Storage.Directories {
 		if !isSafeAbsPath(directory.Path) {
-			appendWarning(warnings, "skip directory with invalid path %q", directory.Path)
+			appendWarning(warnings, "directory skipped: invalid path %q", directory.Path)
 			continue
 		}
 		// By default, UID and GID from own process.
@@ -698,7 +712,7 @@ func feedByBootstrapConfigDirectories(sysroot *sr.Sysroot, config Config, warnin
 			var ok bool
 			uid, gid, ok = getUIDGIDFromString(*directory.Owner, sysroot.Groups, sysroot.Users)
 			if !ok {
-				appendWarning(warnings, "skip directory %q: invalid owner %q", directory.Path, *directory.Owner)
+				appendWarning(warnings, "directory %q skipped: invalid owner %q (want user:group)", directory.Path, *directory.Owner)
 				continue
 			}
 		}
@@ -707,7 +721,7 @@ func feedByBootstrapConfigDirectories(sysroot *sr.Sysroot, config Config, warnin
 		if directory.Permissions != nil {
 			var err error
 			if mode, err = parseFileMode(*directory.Permissions, mode); err != nil {
-				appendWarning(warnings, "skip directory %q: invalid permissions %q", directory.Path, *directory.Permissions)
+				appendWarning(warnings, "directory %q skipped: invalid permissions %q", directory.Path, *directory.Permissions)
 				continue
 			}
 		}
@@ -754,10 +768,7 @@ func getBytesFromEncoding(encoding *string, content *string) ([]byte, error) {
 }
 
 func feedByBootstrapConfigFiles(sysroot *sr.Sysroot, config Config, warnings *[]string) {
-	log.WithFields(log.Fields{
-		"sysroot": sysroot,
-		"config":  config,
-	}).Trace("start")
+	log.Trace("start")
 	defer log.Trace("end")
 
 	if config.Storage == nil || config.Storage.Files == nil {
@@ -767,7 +778,7 @@ func feedByBootstrapConfigFiles(sysroot *sr.Sysroot, config Config, warnings *[]
 	for _, file := range config.Storage.Files {
 		filename := file.Path
 		if !isSafeAbsPath(filename) {
-			appendWarning(warnings, "skip file with invalid path %q", filename)
+			appendWarning(warnings, "file skipped: invalid path %q", filename)
 			continue
 		}
 		isOverwrite := common.Get(file.Overwrite, false)
@@ -780,7 +791,7 @@ func feedByBootstrapConfigFiles(sysroot *sr.Sysroot, config Config, warnings *[]
 			var ok bool
 			uid, gid, ok = getUIDGIDFromString(*file.Owner, sysroot.Groups, sysroot.Users)
 			if !ok {
-				appendWarning(warnings, "skip file %q: invalid owner %q", filename, *file.Owner)
+				appendWarning(warnings, "file %q skipped: invalid owner %q (want user:group)", filename, *file.Owner)
 				continue
 			}
 		}
@@ -789,14 +800,14 @@ func feedByBootstrapConfigFiles(sysroot *sr.Sysroot, config Config, warnings *[]
 		if file.Permissions != nil {
 			var err error
 			if mode, err = parseFileMode(*file.Permissions, mode); err != nil {
-				appendWarning(warnings, "skip file %q: invalid permissions %q", filename, *file.Permissions)
+				appendWarning(warnings, "file %q skipped: invalid permissions %q", filename, *file.Permissions)
 				continue
 			}
 		}
 
 		content, err := getBytesFromEncoding(file.Encoding, file.Content)
 		if err != nil {
-			appendWarning(warnings, "skip file %q: %v", filename, err)
+			appendWarning(warnings, "file %q skipped: %v", filename, err)
 			continue
 		}
 
@@ -843,10 +854,7 @@ func resolveFlags(opts []string) (mount.MountFlag, string) {
 }
 
 func feedByBootstrapConfigMounts(sysroot *sr.Sysroot, config Config, warnings *[]string) {
-	log.WithFields(log.Fields{
-		"sysroot": sysroot,
-		"config":  config,
-	}).Trace("start")
+	log.Trace("start")
 	defer log.Trace("end")
 
 	if config.Storage == nil || config.Storage.Mounts == nil {
@@ -855,7 +863,7 @@ func feedByBootstrapConfigMounts(sysroot *sr.Sysroot, config Config, warnings *[
 
 	for _, m := range config.Storage.Mounts {
 		if m.What == "" || !isSafeAbsPath(m.Where) || isReservedMountTarget(m.Where) {
-			appendWarning(warnings, "skip mount with invalid what %q where %q", m.What, m.Where)
+			appendWarning(warnings, "mount skipped: invalid what %q where %q", m.What, m.Where)
 			continue
 		}
 		flags, data := resolveFlags(strings.Split(common.Get(m.Options, ""), ","))
@@ -874,10 +882,7 @@ func feedByBootstrapConfigMounts(sysroot *sr.Sysroot, config Config, warnings *[
 }
 
 func markAsFeededByBootstrapConfig(sysroot *sr.Sysroot, config Config) {
-	log.WithFields(log.Fields{
-		"sysroot": sysroot,
-		"config":  config,
-	}).Trace("start")
+	log.Trace("start")
 	defer log.Trace("end")
 
 	sysroot.Files = append(sysroot.Files, sr.File{
@@ -890,39 +895,8 @@ func markAsFeededByBootstrapConfig(sysroot *sr.Sysroot, config Config) {
 	})
 }
 
-func writeApplyWarnings(sysroot *sr.Sysroot, warnings []string) {
-	if len(warnings) == 0 {
-		return
-	}
-	body := strings.Join(warnings, "\n") + "\n"
-	sysroot.Files = common.UpdateOrAppend(sysroot.Files, sr.File{
-		Overwrite: true,
-		Filename:  "/run/simplek8s/apply-warnings.log",
-		Content:   []byte(body),
-		Mode:      0o400,
-		UID:       0,
-		GID:       0,
-	}, func(a, b sr.File) bool {
-		return a.Filename == b.Filename
-	})
-	banner := fmt.Sprintf("\n\\e{yellow}simplek8s.yaml applied with %d warning(s). See /run/simplek8s/apply-warnings.log\\e{reset}\n", len(warnings))
-	sysroot.Files = common.UpdateOrAppend(sysroot.Files, sr.File{
-		Overwrite: true,
-		Filename:  "/run/issue.d/81-apply-warnings.issue",
-		Content:   []byte(banner),
-		Mode:      0o644,
-		UID:       0,
-		GID:       0,
-	}, func(a, b sr.File) bool {
-		return a.Filename == b.Filename
-	})
-}
-
 func FeedSysrootByBootstrapConfig(sysroot *sr.Sysroot, config Config) error {
-	log.WithFields(log.Fields{
-		"sysroot": sysroot,
-		"config":  config,
-	}).Trace("start")
+	log.Trace("start")
 	defer log.Trace("end")
 
 	var warnings []string
@@ -933,6 +907,6 @@ func FeedSysrootByBootstrapConfig(sysroot *sr.Sysroot, config Config) error {
 	feedByBootstrapConfigFiles(sysroot, config, &warnings)
 	feedByBootstrapConfigMounts(sysroot, config, &warnings)
 	markAsFeededByBootstrapConfig(sysroot, config)
-	writeApplyWarnings(sysroot, warnings)
+	sysroot.Warnings = append(sysroot.Warnings, warnings...)
 	return nil
 }

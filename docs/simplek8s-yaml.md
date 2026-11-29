@@ -16,6 +16,8 @@ Larger payloads belong to [external fetching](#roadmap), not to this file.
   version, and any unknown field, is rejected so a typo cannot silently
   produce a partial configuration. The key may be omitted: the image
   generator in `simplek8s-buildroot` writes `simplek8s.yaml` without it.
+  An empty file, or one holding only comments, is a valid empty configuration
+  (no users, no storage).
 - _`users`_ (list of objects):
   - `name` (string): User name. Names are restricted to letters, digits,
     `_`, `-` and `.`, and may not start with `-` or `.`.
@@ -38,8 +40,12 @@ Larger payloads belong to [external fetching](#roadmap), not to this file.
     it is false. Default is false.
 - _`storage`_ (object):
   - _`mounts`_ (list of objects):
-    - `what` (string): Device or path. Paths used by bind mounts must be
-      absolute.
+    - `what` (string): Device or path. For a bind mount (`bind`/`rbind` in
+      `options`) the source is a path inside the new filesystem: an absolute
+      source is used as-is, and a relative source is rooted at the new
+      filesystem's `/`, so `var/home` and `/var/home` mean the same location.
+      Device sources (ex: `/dev/disk/by-label/var`) are opened on the host
+      as-is.
     - `where` (string): Target mount point path. Absolute, without `..`;
       `/`, `/usr`, `/run`, `/dev`, `/proc` and `/sys` are reserved.
     - _`type`_ (string): Filesystem type. Default is "auto" for device
@@ -54,16 +60,25 @@ Larger payloads belong to [external fetching](#roadmap), not to this file.
     - **Deprecated**: ~~_`after`_~~ (list of string):
   - _`links`_ (list of objects):
     - _`overwrite`_ (boolean): Default is false.
-    - `path` (string)
-    - `target` (string)
+    - `path` (string): Absolute, without `..`.
+    - `target` (string): For a symlink (`hard: false`) it is stored verbatim,
+      so a relative target is resolved by the kernel against the link's
+      directory. For a hard link (`hard: true`) it is a path inside the new
+      filesystem instead and must be absolute, without `..`; a relative or
+      escaping target is skipped with a boot warning so one bad entry cannot
+      abort the writer for the rest.
     - _`owner`_ (string): "user:group" or "uid:gid"; the group is mandatory.
-      Default is the current process uid:gid.
+      The reserved name `root` always resolves to `0:0`, even when the root
+      user or group is not declared under `users`/`groups`; any other name
+      must be declared. Default is the current process uid:gid.
     - _`hard`_ (boolean): Default is false.
   - _`directories`_ (list of objects):
     - _`overwrite`_ (boolean): Default is false.
     - `path` (string): Absolute, without `..`.
     - _`owner`_ (string): "user:group" or "uid:gid"; the group is mandatory.
-      Default is the current process uid:gid.
+      The reserved name `root` always resolves to `0:0`, even when it is not
+      declared; any other name must be declared. Default is the current
+      process uid:gid.
     - _`permissions`_ (string): Default is "0775". Special bits (`4755`,
       `2755`, `1777`) are supported.
   - _`files`_ (list of objects):
@@ -74,7 +89,9 @@ Larger payloads belong to [external fetching](#roadmap), not to this file.
       rejected.
     - _`content`_ (string): Default is empty.
     - _`owner`_ (string): "user:group" or "uid:gid"; the group is mandatory.
-      Default is the current running process uid:gid.
+      The reserved name `root` always resolves to `0:0`, even when it is not
+      declared; any other name must be declared. Default is the current
+      running process uid:gid.
     - _`permissions`_ (string): Default is "0664". Special bits are supported.
 
 > `what` for bind mounts, `where`, and storage `path` values are resolved inside the

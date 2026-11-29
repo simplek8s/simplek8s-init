@@ -56,6 +56,10 @@ type Sysroot struct {
 	Links       []Link
 	Directories []Directory
 	Files       []File
+	// Warnings collects what went wrong during boot (entries skipped while
+	// applying simplek8s.yaml, mounts omitted, no config found). The writer
+	// renders them as one banner; the full text is also in the kernel log.
+	Warnings []string
 }
 
 func (sr *Sysroot) String() string {

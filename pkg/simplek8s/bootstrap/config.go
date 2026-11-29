@@ -130,6 +130,11 @@ func readConfigFile(r io.Reader) ([]byte, error) {
 	return b, nil
 }
 
+// scanDirectoryForYaml returns the first readable simplek8s.yaml candidate in
+// path. A candidate that exists but cannot be read (too large, I/O error) is
+// reported as an error while the scan continues, so a valid candidate further
+// down the search order still wins and a broken one is not reported as "not
+// found".
 func scanDirectoryForYaml(fs filesystem.FileSystem, path string) (string, []byte, error) {
 	rSimpleK8sYaml := regexp.MustCompile("^simplek8s.ya?ml$")
 
@@ -139,8 +144,11 @@ func scanDirectoryForYaml(fs filesystem.FileSystem, path string) (string, []byte
 			"readDirErr": err,
 			"path":       path,
 		}).Debug("skipping")
-		return "", nil, err
+		// A missing directory is not a candidate: do not report it.
+		return "", nil, nil
 	}
+
+	var candidateErr error
 
 	for _, fi := range fis {
 		filename := fi.Name()
@@ -164,24 +172,30 @@ func scanDirectoryForYaml(fs filesystem.FileSystem, path string) (string, []byte
 		file, err := fs.OpenFile(fullFilename, os.O_RDONLY)
 		if err != nil {
 			log.WithField("openFileErr", err).Warn()
+			if candidateErr == nil {
+				candidateErr = fmt.Errorf("cannot open %s: %w", fullFilename, err)
+			}
 			continue
 		}
-		defer file.Close()
 
 		b, err := readConfigFile(file)
+		file.Close()
 		if err != nil {
 			log.WithField("filename", fullFilename).Warn(err)
+			if candidateErr == nil {
+				candidateErr = fmt.Errorf("cannot read %s: %w", fullFilename, err)
+			}
 			continue
 		}
 
-		// Trim NUL chars
+		// Trim NUL chars. Never log the content itself: it holds password
+		// hashes, SSH keys and other credentials.
 		b = bytes.Trim(b, "\x00")
-		log.WithField("readAll", string(b)).Debug()
 
 		return fullFilename, b, nil
 	}
 
-	return "", nil, nil
+	return "", nil, candidateErr
 }
 
 func scanPartitionForYaml(disk *disk.Disk, partitionIndex int) (string, []byte, error) {
@@ -199,22 +213,29 @@ func scanPartitionForYaml(disk *disk.Disk, partitionIndex int) (string, []byte, 
 	fs, err := disk.GetFilesystem(partitionIndex)
 	if err != nil {
 		log.Debug("fs err", err)
-		return "", nil, err
+		return "", nil, nil
 	}
 
 	if fs.Type() != filesystem.TypeFat32 {
 		log.WithField("partitionIndex", partitionIndex).Debug("skipping")
-		return "", nil, err
+		return "", nil, nil
 	}
 
-	// Search first simplek8s.yaml file
+	// Search first readable simplek8s.yaml file. A candidate that exists but
+	// cannot be read is remembered so it is reported if no other candidate in
+	// this partition is usable.
+	var candidateErr error
 	for _, path := range directories {
-		if fullFilename, b, err := scanDirectoryForYaml(fs, path); b != nil {
-			return fullFilename, b, err
+		fullFilename, b, err := scanDirectoryForYaml(fs, path)
+		if b != nil {
+			return fullFilename, b, nil
+		}
+		if err != nil && candidateErr == nil {
+			candidateErr = err
 		}
 	}
 
-	return "", nil, nil
+	return "", nil, candidateErr
 }
 
 func scanDeviceForYaml(device string) (int, string, []byte, error) {
@@ -234,15 +255,22 @@ func scanDeviceForYaml(device string) (int, string, []byte, error) {
 		nPartitions = len(pt.GetPartitions())
 	}
 
+	// A candidate that exists but cannot be read is remembered so it is
+	// reported if no partition holds a usable one.
+	var candidateErr error
 	for partitionIndex := 0; partitionIndex <= nPartitions; partitionIndex++ {
 		log.WithField("partitionIndex", partitionIndex).Debug()
 
-		if fullFilename, b, err := scanPartitionForYaml(disk, partitionIndex); b != nil {
-			return partitionIndex, fullFilename, b, err
+		fullFilename, b, err := scanPartitionForYaml(disk, partitionIndex)
+		if b != nil {
+			return partitionIndex, fullFilename, b, nil
+		}
+		if err != nil && candidateErr == nil {
+			candidateErr = err
 		}
 	}
 
-	return 0, "", nil, nil
+	return 0, "", nil, candidateErr
 }
 
 // Could returns `nil, nil` if it can't find any `simplek8s.yaml` file.
@@ -265,20 +293,38 @@ func getYamlContent(blockDevices []string) (string, []byte, error) {
 		defer mount.Unmount(mount.Mountpoints.Dev.Target, 0)
 	}
 
+	// A candidate that exists but cannot be read is remembered so it is
+	// reported if no device holds a usable one.
+	var candidateErr error
 	for _, device := range blockDevices {
 		log.WithField("device", device).Debug()
 
-		if partitionIndex, fullFilename, b, err := scanDeviceForYaml(device); b != nil {
+		partitionIndex, fullFilename, b, err := scanDeviceForYaml(device)
+		if b != nil {
 			log.WithFields(log.Fields{
 				"device":         device,
 				"partitionIndex": partitionIndex,
 				"fullFilename":   fullFilename,
 			}).Info("simplek8s yaml found")
 			where := fmt.Sprintf("%s p%d %s", device, partitionIndex, fullFilename)
-			return where, b, err
+			return where, b, nil
+		}
+		if err != nil && candidateErr == nil {
+			candidateErr = err
 		}
 	}
-	return "", nil, nil
+	return "", nil, candidateErr
+}
+
+// sanitizeParseError strips the YAML source excerpts that the parser embeds in
+// its errors: the offending lines may hold a password hash, an SSH key or a
+// secret, and errors are both logged and shown to the operator. Only the
+// position and the reason are kept.
+func sanitizeParseError(err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("cannot parse simplek8s.yaml: %s", yaml.FormatError(err, false, false))
 }
 
 func unmarshal(yamlContent []byte) (*Config, error) {
@@ -288,8 +334,15 @@ func unmarshal(yamlContent []byte) (*Config, error) {
 
 	if err := yaml.UnmarshalWithOptions(yamlContent, config, yaml.Strict()); err != nil {
 		// Do not log the content: it contains password hashes.
-		log.WithField("bytes", len(yamlContent)).Warn(err)
-		return nil, err
+		sanitized := sanitizeParseError(err)
+		log.WithField("bytes", len(yamlContent)).Warn(sanitized)
+		return nil, sanitized
+	}
+
+	// An empty document (empty file, only comments) leaves the struct at its
+	// zero value, so default the version again after parsing.
+	if config.Version == "" {
+		config.Version = ConfigVersion1
 	}
 
 	if config.Version != ConfigVersion1 {

@@ -114,6 +114,12 @@ func TestGetUIDGIDFromString(t *testing.T) {
 		{name: "numeric pair", owner: "1234:5678", uid: 1234, gid: 5678, wantOK: true},
 		{name: "user and named group", owner: "bob:staff", uid: 1001, gid: 50, wantOK: true},
 		{name: "user and own group", owner: "alice:alice", uid: 1000, gid: 1000, wantOK: true},
+		// root is reserved: it resolves to 0:0 even though neither the
+		// user nor the group is declared in these fixtures.
+		{name: "root pair not declared", owner: "root:root", uid: 0, gid: 0, wantOK: true},
+		{name: "root user with named group", owner: "root:staff", uid: 0, gid: 50, wantOK: true},
+		{name: "declared user with root group", owner: "alice:root", uid: 1000, gid: 0, wantOK: true},
+		{name: "name that only starts like root", owner: "roots:root", wantOK: false},
 		{name: "user without group", owner: "alice", wantOK: false},
 		{name: "numeric uid without group", owner: "1234", wantOK: false},
 		{name: "three fields", owner: "1234:5678:9", wantOK: false},

@@ -15,6 +15,8 @@
 package bootstrap_test
 
 import (
+	"bytes"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -23,6 +25,7 @@ import (
 	"github.com/simplek8s/simplek8s-init/pkg/linux/passwd"
 	"github.com/simplek8s/simplek8s-init/pkg/simplek8s/bootstrap"
 	sr "github.com/simplek8s/simplek8s-init/pkg/simplek8s/sysroot"
+	log "github.com/sirupsen/logrus"
 )
 
 func TestFeedSysrootByBootstrapConfig(t *testing.T) {
@@ -404,4 +407,249 @@ func TestFeedSysrootRejectsUnsafePaths(t *testing.T) {
 		}
 	}
 	t.Fatalf("valid file missing; files: %+v", sysroot.Files)
+}
+
+func TestFeedSysrootCollectsBootWarnings(t *testing.T) {
+	config := bootstrap.Config{
+		Version: bootstrap.ConfigVersion1,
+		Groups:  []bootstrap.Group{{Name: "../evil", GID: new(1500)}},
+	}
+	sysroot := &sr.Sysroot{}
+
+	if err := bootstrap.FeedSysrootByBootstrapConfig(sysroot, config); err != nil {
+		t.Fatalf("FeedSysrootByBootstrapConfig() error = %v", err)
+	}
+
+	if len(sysroot.Warnings) != 1 {
+		t.Fatalf("warnings = %v, want the skipped group", sysroot.Warnings)
+	}
+	if !strings.Contains(sysroot.Warnings[0], "../evil") || !strings.Contains(sysroot.Warnings[0], "invalid name") {
+		t.Fatalf("warning = %q, want the group name and the reason", sysroot.Warnings[0])
+	}
+	for _, f := range sysroot.Files {
+		if strings.Contains(f.Filename, "issue.d") {
+			t.Fatalf("the feeder must not write issue files, got %q", f.Filename)
+		}
+	}
+}
+
+// `owner: root:root` is common in configs that never declare the root user or
+// group. Resolving it to 0:0 keeps those files, directories and links instead
+// of silently skipping them, while unknown names are still rejected.
+func TestFeedSysrootResolvesRootOwnerWithoutDeclaration(t *testing.T) {
+	config := bootstrap.Config{
+		Version: bootstrap.ConfigVersion1,
+		Storage: &bootstrap.Storage{
+			Links: []bootstrap.Link{
+				{Path: "/etc/oklink", Target: "/root/ok", Owner: new("root:root")},
+				{Path: "/etc/badowner", Target: "/root/ok", Owner: new("nosuch:nosuch")},
+			},
+			Directories: []bootstrap.Directory{
+				{Path: "/root/owneddir", Owner: new("root:root")},
+			},
+			Files: []bootstrap.File{
+				{Path: "/etc/ownedfile", Content: new("x"), Owner: new("root:root")},
+			},
+		},
+	}
+
+	sysroot := &sr.Sysroot{}
+	if err := bootstrap.FeedSysrootByBootstrapConfig(sysroot, config); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(sysroot.Links) != 1 || sysroot.Links[0].Path != "/etc/oklink" {
+		t.Fatalf("unexpected links: %+v", sysroot.Links)
+	}
+	if sysroot.Links[0].UID != 0 || sysroot.Links[0].GID != 0 {
+		t.Fatalf("link owner = %d:%d, want 0:0", sysroot.Links[0].UID, sysroot.Links[0].GID)
+	}
+
+	foundDir := false
+	for _, d := range sysroot.Directories {
+		if d.Path != "/root/owneddir" {
+			continue
+		}
+		foundDir = true
+		if d.UID != 0 || d.GID != 0 {
+			t.Fatalf("directory owner = %d:%d, want 0:0", d.UID, d.GID)
+		}
+	}
+	if !foundDir {
+		t.Fatalf("directory with root owner was skipped: %+v", sysroot.Directories)
+	}
+
+	foundFile := false
+	for _, f := range sysroot.Files {
+		if f.Filename != "/etc/ownedfile" {
+			continue
+		}
+		foundFile = true
+		if f.UID != 0 || f.GID != 0 {
+			t.Fatalf("file owner = %d:%d, want 0:0", f.UID, f.GID)
+		}
+	}
+	if !foundFile {
+		t.Fatalf("file with root owner was skipped: %+v", sysroot.Files)
+	}
+
+	warned := false
+	for _, w := range sysroot.Warnings {
+		if strings.Contains(w, "nosuch") && strings.Contains(w, "invalid owner") {
+			warned = true
+		}
+	}
+	if !warned {
+		t.Fatalf("unknown owner was not reported: %v", sysroot.Warnings)
+	}
+}
+
+// A hard link target is a path inside the new root, so a relative or
+// ".."-containing target must be skipped with a warning: the writer would
+// otherwise abort on the first bad entry and drop every later one.
+func TestFeedSysrootSkipsInvalidHardLinkTarget(t *testing.T) {
+	config := bootstrap.Config{
+		Version: bootstrap.ConfigVersion1,
+		Storage: &bootstrap.Storage{
+			Links: []bootstrap.Link{
+				{Path: "/usr/local/bin/relative", Target: "usr/bin/tool", Hard: new(true)},
+				{Path: "/usr/local/bin/parent", Target: "/usr/../etc/passwd", Hard: new(true)},
+				{Path: "/usr/local/bin/ok", Target: "/usr/bin/tool", Hard: new(true)},
+				// A relative symlink target is legitimate.
+				{Path: "/etc/relative-symlink", Target: "../root/file"},
+			},
+		},
+	}
+
+	sysroot := &sr.Sysroot{}
+	if err := bootstrap.FeedSysrootByBootstrapConfig(sysroot, config); err != nil {
+		t.Fatalf("FeedSysrootByBootstrapConfig() error = %v", err)
+	}
+
+	var paths []string
+	for _, l := range sysroot.Links {
+		paths = append(paths, l.Path)
+	}
+	if len(paths) != 2 || paths[0] != "/usr/local/bin/ok" || paths[1] != "/etc/relative-symlink" {
+		t.Fatalf("links = %v, want the valid hard link and the relative symlink", paths)
+	}
+
+	invalid := 0
+	for _, w := range sysroot.Warnings {
+		if strings.Contains(w, "invalid hard link target") {
+			invalid++
+		}
+	}
+	if invalid != 2 {
+		t.Fatalf("warnings = %v, want one per invalid hard link target", sysroot.Warnings)
+	}
+}
+
+// Only the SSH keys are dropped for a user without a home; the user itself is
+// still created, and the warning must not claim otherwise.
+func TestFeedSysrootWarnsThatOnlySSHKeysAreSkipped(t *testing.T) {
+	config := bootstrap.Config{
+		Version: bootstrap.ConfigVersion1,
+		Users: []bootstrap.User{{
+			Name:              "svc",
+			System:            new(true),
+			SSHAuthorizedKeys: []string{"ssh-ed25519 AAAATEST"},
+		}},
+	}
+
+	sysroot := &sr.Sysroot{}
+	if err := bootstrap.FeedSysrootByBootstrapConfig(sysroot, config); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(sysroot.Users) != 1 || sysroot.Users[0].Name != "svc" {
+		t.Fatalf("users = %+v, want the user to be kept", sysroot.Users)
+	}
+	if len(sysroot.Warnings) != 1 {
+		t.Fatalf("warnings = %v, want the ssh keys warning", sysroot.Warnings)
+	}
+	w := sysroot.Warnings[0]
+	if strings.Contains(w, "skipped:") {
+		t.Fatalf("warning claims the user was skipped: %q", w)
+	}
+	if !strings.Contains(w, "ssh keys") {
+		t.Fatalf("warning = %q, want it to mention the ssh keys", w)
+	}
+}
+
+func TestFeedSysrootTraceDoesNotLogSecrets(t *testing.T) {
+	logger := log.StandardLogger()
+	oldOut, oldLevel, oldFormatter := logger.Out, logger.Level, logger.Formatter
+	var output bytes.Buffer
+	logger.SetOutput(&output)
+	logger.SetLevel(log.TraceLevel)
+	logger.SetFormatter(&log.TextFormatter{DisableTimestamp: true, DisableColors: true})
+	t.Cleanup(func() {
+		logger.SetOutput(oldOut)
+		logger.SetLevel(oldLevel)
+		logger.SetFormatter(oldFormatter)
+	})
+
+	passwordHash := "$6$private-password-hash"
+	sshKey := "ssh-ed25519 PRIVATE-KEY-MATERIAL"
+	config := bootstrap.Config{
+		Version: bootstrap.ConfigVersion1,
+		Users: []bootstrap.User{{
+			Name:              "logtest",
+			PasswordHash:      &passwordHash,
+			SSHAuthorizedKeys: []string{sshKey},
+		}},
+	}
+	if err := bootstrap.FeedSysrootByBootstrapConfig(&sr.Sysroot{}, config); err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{passwordHash, sshKey} {
+		if strings.Contains(output.String(), secret) {
+			t.Fatalf("trace log leaked sensitive value %q: %s", secret, output.String())
+		}
+	}
+}
+
+func TestSystemIDRangeExhaustionSkipsAccounts(t *testing.T) {
+	const accountCount = 1000
+	users := make([]bootstrap.User, accountCount)
+	for i := range users {
+		users[i] = bootstrap.User{
+			Name:   fmt.Sprintf("svc%04d", i),
+			System: new(true),
+		}
+	}
+
+	sysroot := &sr.Sysroot{}
+	if err := bootstrap.FeedSysrootByBootstrapConfig(sysroot, bootstrap.Config{
+		Version: bootstrap.ConfigVersion1,
+		Users:   users,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(sysroot.Users) != 999 {
+		t.Fatalf("users = %d, want 999; warnings: %v", len(sysroot.Users), sysroot.Warnings)
+	}
+	if len(sysroot.Groups) != 999 {
+		t.Fatalf("groups = %d, want 999; warnings: %v", len(sysroot.Groups), sysroot.Warnings)
+	}
+
+	uids := make(map[int]bool, len(sysroot.Users))
+	for _, user := range sysroot.Users {
+		if user.UID < 1 || user.UID > 999 || uids[user.UID] {
+			t.Fatalf("system UID %d is out of range or duplicated", user.UID)
+		}
+		uids[user.UID] = true
+	}
+	gids := make(map[int]bool, len(sysroot.Groups))
+	for _, group := range sysroot.Groups {
+		if group.GID < 1 || group.GID > 999 || gids[group.GID] {
+			t.Fatalf("system GID %d is out of range or duplicated", group.GID)
+		}
+		gids[group.GID] = true
+	}
+	if len(sysroot.Warnings) == 0 {
+		t.Fatal("expected an exhaustion warning for the skipped account")
+	}
 }

@@ -18,6 +18,7 @@ package mount
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"github.com/simplek8s/simplek8s-init/pkg/linux/blkid"
 
@@ -130,6 +131,12 @@ type MountPoint struct {
 	Fstype string      // Empty for auto.
 	Flags  MountFlag   // Can be concat by |.
 	Data   string      // Normally empty string.
+	// CreateSource creates the bind source when it does not exist. Only the
+	// built-in defaults whose backing directory lives inside the new root (ex:
+	// /var/home) set it: a source named by the user (ex: simplek8s.yaml) must
+	// never be invented, because a typo would silently mount an empty
+	// directory over a populated target and hide its content.
+	CreateSource bool
 }
 
 // Mountpoints defines common linux mountpoints.
@@ -141,19 +148,19 @@ var Mountpoints = struct {
 	Run     MountPoint
 	Usr     MountPoint
 }{
-	Sysroot: MountPoint{"/", 0o755, "tmpfs", "tmpfs", MountFlagNoSUID | MountFlagNoDev, ""},
-	Dev:     MountPoint{"/dev", 0o755, "devtmpfs", "devtmpfs", MountFlagNoSUID | MountFlagStrictATime, ""},
-	Sys:     MountPoint{"/sys", 0o555, "sysfs", "sysfs", 0, ""},
-	Proc:    MountPoint{"/proc", 0o555, "proc", "proc", 0, ""},
-	Run:     MountPoint{"/run", 0o755, "tmpfs", "tmpfs", MountFlagNoSUID | MountFlagNoDev, ""},
-	Usr:     MountPoint{"/usr", 0o755, "tmpfs", "tmpfs", MountFlagNoSUID | MountFlagNoDev, ""},
+	Sysroot: MountPoint{Target: "/", Chmod: 0o755, Source: "tmpfs", Fstype: "tmpfs", Flags: MountFlagNoSUID | MountFlagNoDev},
+	Dev:     MountPoint{Target: "/dev", Chmod: 0o755, Source: "devtmpfs", Fstype: "devtmpfs", Flags: MountFlagNoSUID | MountFlagStrictATime},
+	Sys:     MountPoint{Target: "/sys", Chmod: 0o555, Source: "sysfs", Fstype: "sysfs"},
+	Proc:    MountPoint{Target: "/proc", Chmod: 0o555, Source: "proc", Fstype: "proc"},
+	Run:     MountPoint{Target: "/run", Chmod: 0o755, Source: "tmpfs", Fstype: "tmpfs", Flags: MountFlagNoSUID | MountFlagNoDev},
+	Usr:     MountPoint{Target: "/usr", Chmod: 0o755, Source: "tmpfs", Fstype: "tmpfs", Flags: MountFlagNoSUID | MountFlagNoDev},
 }
 
-// Mount creates destination directory and mounts the mountpoints there.
+// Mount creates the destination target and mounts the mountpoint there.
 func Mount(mount MountPoint) error {
-	// Ensure that destination exists.
-	if err := os.MkdirAll(mount.Target, mount.Chmod); err != nil {
-		return fmt.Errorf("mkdir %s failed: %w", mount.Target, err)
+	// Ensure that destination exists, with the kind the source requires.
+	if err := prepareTarget(mount); err != nil {
+		return err
 	}
 
 	// unix.Mount requires FSType, it can not be empty or auto.
@@ -175,6 +182,126 @@ func Mount(mount MountPoint) error {
 		return fmt.Errorf("mount %s at %s failed: %w", mount.Source, mount.Target, err)
 	}
 
+	return nil
+}
+
+// bindSourceKind classifies the source of a bind, move or remount operation.
+// known is false for pseudo filesystems ("tmpfs", "proc", ...), for a source
+// that does not exist yet (see MountPoint.CreateSource) and for a device that
+// is not plugged in: the target is then created as a directory, as usual.
+func bindSourceKind(mount MountPoint) (isFile bool, known bool) {
+	if mount.Flags&(MountFlagBind|MountFlagMove|MountFlagRemount) == 0 ||
+		mount.Source == "" || mount.Source == "none" {
+		return false, false
+	}
+
+	info, err := os.Stat(mount.Source)
+	if err != nil {
+		return false, false
+	}
+
+	return !info.IsDir(), true
+}
+
+// mkdirAllWithMode creates missing ancestors and enforces the requested mode on
+// each one. The temporary owner permissions allow creation under restrictive
+// umasks; chmod runs from leaf to root after the full path exists.
+func mkdirAllWithMode(path string, mode os.FileMode) error {
+	path = filepath.Clean(path)
+	var missing []string
+	for current := path; ; current = filepath.Dir(current) {
+		info, err := os.Stat(current)
+		if err == nil {
+			if !info.IsDir() {
+				return fmt.Errorf("%s is not a directory", current)
+			}
+			break
+		}
+		if !os.IsNotExist(err) {
+			return err
+		}
+		missing = append(missing, current)
+		parent := filepath.Dir(current)
+		if parent == current {
+			break
+		}
+	}
+
+	created := make([]string, 0, len(missing))
+	for i := len(missing) - 1; i >= 0; i-- {
+		dir := missing[i]
+		if err := os.Mkdir(dir, mode|0o700); err != nil {
+			if !os.IsExist(err) {
+				return err
+			}
+			info, statErr := os.Stat(dir)
+			if statErr != nil {
+				return statErr
+			}
+			if !info.IsDir() {
+				return fmt.Errorf("%s is not a directory", dir)
+			}
+			continue
+		}
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return err
+		}
+		created = append(created, dir)
+	}
+	for i := len(created) - 1; i >= 0; i-- {
+		dir := created[i]
+		if err := os.Chmod(dir, mode); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// prepareTarget creates the mount target with the kind required by its source.
+// A bind of a regular file (ex: /etc/resolv.conf) needs a file: creating a
+// directory there makes mount(2) fail with ENOTDIR, which says nothing about
+// the offending configuration. The reverse mismatch is reported as well.
+func prepareTarget(mount MountPoint) error {
+	isFile, known := bindSourceKind(mount)
+
+	if known {
+		info, err := os.Stat(mount.Target)
+		switch {
+		case err == nil && isFile && info.IsDir():
+			return fmt.Errorf("cannot mount file %s at %s: the target is a directory", mount.Source, mount.Target)
+		case err == nil && !isFile && !info.IsDir():
+			return fmt.Errorf("cannot mount directory %s at %s: the target is a file", mount.Source, mount.Target)
+		}
+	}
+
+	if !isFile {
+		if err := mkdirAllWithMode(mount.Target, mount.Chmod); err != nil {
+			return fmt.Errorf("mkdir %s failed: %w", mount.Target, err)
+		}
+		return nil
+	}
+
+	// A file target: the parent must exist, the file itself may not.
+	parent := filepath.Dir(mount.Target)
+	if err := mkdirAllWithMode(parent, mount.Chmod); err != nil {
+		return fmt.Errorf("mkdir %s failed: %w", parent, err)
+	}
+	// Lstat: a dangling symlink is already a valid file bind target.
+	if _, err := os.Lstat(mount.Target); err == nil {
+		return nil
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("cannot stat %s: %w", mount.Target, err)
+	}
+	file, err := os.OpenFile(mount.Target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return fmt.Errorf("cannot create file %s: %w", mount.Target, err)
+	}
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("cannot close mount target %s: %w", mount.Target, err)
+	}
+	if err := os.Chmod(mount.Target, 0o644); err != nil {
+		return fmt.Errorf("cannot chmod mount target %s: %w", mount.Target, err)
+	}
 	return nil
 }
 

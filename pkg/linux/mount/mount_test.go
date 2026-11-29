@@ -600,3 +600,190 @@ func TestMount_SkipsFstypeAutodetectionForSpecialMounts(t *testing.T) {
 		})
 	}
 }
+
+func TestMount_CreatesFileTargetForFileSource(t *testing.T) {
+	setupMocks()
+	defer resetMocks()
+
+	source := filepath.Join(t.TempDir(), "resolv.conf")
+	if err := os.WriteFile(source, []byte("nameserver 1.1.1.1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "etc", "resolv.conf")
+
+	mounted := false
+	mockSysMount = func(source, target, fstype string, flags uintptr, data string) error {
+		mounted = true
+		return nil
+	}
+
+	err := Mount(MountPoint{
+		Target: target,
+		Chmod:  0o755,
+		Source: source,
+		Fstype: "none",
+		Flags:  MountFlagBind,
+	})
+	if err != nil {
+		t.Fatalf("Mount() error = %v, want nil", err)
+	}
+	if !mounted {
+		t.Fatal("mount(2) was not attempted")
+	}
+
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatalf("file target was not created: %v", err)
+	}
+	if info.IsDir() {
+		t.Fatal("target of a file bind must be a regular file")
+	}
+}
+
+func TestMount_RejectsDirectoryTargetForFileSource(t *testing.T) {
+	setupMocks()
+	defer resetMocks()
+
+	source := filepath.Join(t.TempDir(), "resolv.conf")
+	if err := os.WriteFile(source, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mounted := false
+	mockSysMount = func(source, target, fstype string, flags uintptr, data string) error {
+		mounted = true
+		return nil
+	}
+
+	err := Mount(MountPoint{
+		Target: t.TempDir(), // Already a directory.
+		Chmod:  0o755,
+		Source: source,
+		Fstype: "none",
+		Flags:  MountFlagBind,
+	})
+	if err == nil {
+		t.Fatal("Mount() expected an error for a directory target, got nil")
+	}
+	if !contains(err.Error(), "the target is a directory") {
+		t.Errorf("Mount() error = %v, want the directory mismatch", err)
+	}
+	if mounted {
+		t.Fatal("mount(2) must not be attempted on a mismatch")
+	}
+}
+
+func TestMount_RejectsFileTargetForDirectorySource(t *testing.T) {
+	setupMocks()
+	defer resetMocks()
+
+	target := filepath.Join(t.TempDir(), "home")
+	if err := os.WriteFile(target, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mounted := false
+	mockSysMount = func(source, target, fstype string, flags uintptr, data string) error {
+		mounted = true
+		return nil
+	}
+
+	err := Mount(MountPoint{
+		Target: target,
+		Chmod:  0o755,
+		Source: t.TempDir(),
+		Fstype: "none",
+		Flags:  MountFlagRBind,
+	})
+	if err == nil {
+		t.Fatal("Mount() expected an error for a file target, got nil")
+	}
+	if !contains(err.Error(), "the target is a file") {
+		t.Errorf("Mount() error = %v, want the file mismatch", err)
+	}
+	if mounted {
+		t.Fatal("mount(2) must not be attempted on a mismatch")
+	}
+}
+
+func TestMount_CreatesMissingDirectoryTarget(t *testing.T) {
+	setupMocks()
+	defer resetMocks()
+
+	mockSysMount = func(source, target, fstype string, flags uintptr, data string) error {
+		return nil
+	}
+
+	target := filepath.Join(t.TempDir(), "home")
+	err := Mount(MountPoint{
+		Target: target,
+		Chmod:  0o750,
+		Source: t.TempDir(),
+		Fstype: "none",
+		Flags:  MountFlagRBind,
+	})
+	if err != nil {
+		t.Fatalf("Mount() error = %v, want nil", err)
+	}
+
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatalf("directory target was not created: %v", err)
+	}
+	if !info.IsDir() {
+		t.Fatal("target of a directory bind must be a directory")
+	}
+}
+
+func TestPrepareTargetHonorsUmaskForNewTargets(t *testing.T) {
+	oldUmask := unix.Umask(0o077)
+	defer unix.Umask(oldUmask)
+
+	root := t.TempDir()
+	dirTarget := filepath.Join(root, "new", "directory")
+	if err := prepareTarget(MountPoint{Target: dirTarget, Chmod: 0o755}); err != nil {
+		t.Fatal(err)
+	}
+	dirInfo, err := os.Stat(dirTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := dirInfo.Mode().Perm(); got != 0o755 {
+		t.Fatalf("new directory mode = %#o, want 0755", got)
+	}
+	directoryParentInfo, err := os.Stat(filepath.Dir(dirTarget))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := directoryParentInfo.Mode().Perm(); got != 0o755 {
+		t.Fatalf("new parent directory mode = %#o, want 0755", got)
+	}
+
+	source := filepath.Join(root, "source")
+	if err := os.WriteFile(source, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fileTarget := filepath.Join(root, "new-files", "resolv.conf")
+	if err := prepareTarget(MountPoint{
+		Target: fileTarget,
+		Chmod:  0o755,
+		Source: source,
+		Flags:  MountFlagBind,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	parentInfo, err := os.Stat(filepath.Dir(fileTarget))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := parentInfo.Mode().Perm(); got != 0o755 {
+		t.Fatalf("file target parent mode = %#o, want 0755", got)
+	}
+	fileInfo, err := os.Stat(fileTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fileInfo.Mode().Perm(); got != 0o644 {
+		t.Fatalf("file target mode = %#o, want 0644", got)
+	}
+}

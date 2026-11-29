@@ -112,5 +112,7 @@ flowchart TD
 | `systemd-sysusers`       | Creates users and groups from `simplek8s.yaml`.  |
 | `systemd-tmpfiles`       | Creates home directories and runtime dirs.       |
 | `simplek8s.yaml` missing | Show in the login banner the generated root pwd. |
-| `simplek8s.yaml` timeout | Boot live and note the timeout in `/run/issue.d`. |
+| `simplek8s.yaml` timeout | Boot live and list it as a boot warning.         |
+| Boot warnings            | Up to five in `/run/issue.d/79-warnings.issue`.  |
+| Warning details          | Full text in `dmesg`; no log file is written.    |
 | Core services            | Downloads and launches `simplek8s-wizard`.       |

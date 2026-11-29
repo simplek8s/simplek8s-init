@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/diskfs/go-diskfs"
@@ -409,5 +410,186 @@ storage:
 	}
 	if cfg.Storage == nil || len(cfg.Storage.Mounts) != 1 {
 		t.Fatal("storage.mounts was not decoded")
+	}
+}
+
+// An empty file, or one with only comments, is a valid (empty) configuration:
+// the version key is optional and must default to "1" after parsing too, not
+// only in the pre-populated struct (the decoder zeroes it for an empty
+// document).
+func TestUnmarshalEmptyDocumentDefaultsVersion(t *testing.T) {
+	tests := []struct {
+		name string
+		doc  string
+	}{
+		{name: "empty file", doc: ""},
+		{name: "blank lines", doc: "\n\n"},
+		{name: "comment only", doc: "# nothing to configure\n"},
+		{name: "document start and comment", doc: "---\n# nothing to configure\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := unmarshal([]byte(tt.doc))
+			if err != nil {
+				t.Fatalf("unmarshal(%q) error = %v", tt.doc, err)
+			}
+			if cfg.Version != ConfigVersion1 {
+				t.Fatalf("Version = %q, want %q", cfg.Version, ConfigVersion1)
+			}
+			if len(cfg.Users) != 0 || cfg.Storage != nil {
+				t.Fatalf("unexpected content parsed from %q: %+v", tt.doc, cfg)
+			}
+		})
+	}
+}
+
+// Parse errors are logged and shown to the operator, so they must not embed the
+// offending YAML lines: the source may hold a password hash or an SSH key.
+func TestUnmarshalParseErrorHasNoSourceSnippet(t *testing.T) {
+	const secret = "$6$s3cr3tHashValue"
+	doc := "version: \"1\"\n" +
+		"users:\n" +
+		"  - name: root\n" +
+		"    password_hash: \"" + secret + "\"\n" +
+		"   bad_indent: x\n"
+
+	_, err := unmarshal([]byte(doc))
+	if err == nil {
+		t.Fatal("expected a parse error")
+	}
+	msg := err.Error()
+	if strings.Contains(msg, secret) {
+		t.Fatalf("error leaks the password hash: %q", msg)
+	}
+	if strings.Contains(msg, "bad_indent") || strings.Contains(msg, "password_hash") {
+		t.Fatalf("error leaks the YAML source: %q", msg)
+	}
+	if strings.Contains(msg, "\n") {
+		t.Fatalf("error embeds a source snippet: %q", msg)
+	}
+	if !strings.Contains(msg, "[5:4]") {
+		t.Fatalf("error %q lost the parse position", msg)
+	}
+}
+
+func TestUnmarshalUnknownFieldErrorHasNoSourceSnippet(t *testing.T) {
+	const secret = "$6$s3cr3tHashValue"
+	doc := "version: \"1\"\n" +
+		"users:\n" +
+		"  - name: root\n" +
+		"    password_hash: \"" + secret + "\"\n" +
+		"userss: []\n"
+
+	_, err := unmarshal([]byte(doc))
+	if err == nil {
+		t.Fatal("expected an error for an unknown field")
+	}
+	msg := err.Error()
+	if strings.Contains(msg, secret) {
+		t.Fatalf("error leaks the password hash: %q", msg)
+	}
+	if strings.Contains(msg, "\n") {
+		t.Fatalf("error embeds a source snippet: %q", msg)
+	}
+	if !strings.Contains(msg, "unknown field") || !strings.Contains(msg, "userss") {
+		t.Fatalf("error %q lost the reason", msg)
+	}
+}
+
+// newFAT32Disk builds a FAT32 disk image holding the given files, keyed by
+// their absolute path inside the image, and returns the image path.
+func newFAT32Disk(t *testing.T, files map[string][]byte) string {
+	t.Helper()
+
+	diskFilename := filepath.Join(t.TempDir(), "disk.img")
+	diskImage, err := diskfs.Create(diskFilename, 100*1024*1024, diskfs.SectorSizeDefault)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pTable := &gpt.Table{
+		ProtectiveMBR: true,
+		Partitions: []*gpt.Partition{
+			{
+				Type: gpt.EFISystemPartition,
+				Size: uint64(90 * 1024 * 1024),
+				Name: "EFI",
+			},
+		},
+	}
+	if err := diskImage.Partition(pTable); err != nil {
+		t.Fatal(err)
+	}
+
+	fsys, err := diskImage.CreateFilesystem(disk.FilesystemSpec{
+		Partition:   1,
+		FSType:      filesystem.TypeFat32,
+		VolumeLabel: "EFI System",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, content := range files {
+		if dir := filepath.Dir(name); dir != "/" {
+			if err := fsys.Mkdir(dir); err != nil {
+				t.Fatalf("mkdir %s: %v", dir, err)
+			}
+		}
+		file, err := fsys.OpenFile(name, os.O_SYNC|os.O_CREATE|os.O_RDWR)
+		if err != nil {
+			t.Fatalf("open %s: %v", name, err)
+		}
+		if _, err := file.Write(content); err != nil {
+			file.Close()
+			t.Fatalf("write %s: %v", name, err)
+		}
+		if err := file.Close(); err != nil {
+			t.Fatalf("close %s: %v", name, err)
+		}
+	}
+
+	if err := diskImage.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	return diskFilename
+}
+
+// An oversized simplek8s.yaml must be reported as such: falling back to the
+// "not found" path would retry until the rootwait window expires and then claim
+// the file was never there.
+func TestGetYamlContentReportsUnreadableCandidate(t *testing.T) {
+	diskFilename := newFAT32Disk(t, map[string][]byte{
+		"/simplek8s/simplek8s.yaml": bytes.Repeat([]byte("a"), MaxConfigSize+1),
+	})
+
+	where, content, err := getYamlContent([]string{diskFilename})
+	if err == nil {
+		t.Fatalf("getYamlContent() = %q, %d bytes, nil error; want the unreadable candidate reported", where, len(content))
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "/simplek8s/simplek8s.yaml") || !strings.Contains(msg, "limit") {
+		t.Fatalf("error %q must name the candidate and the reason", msg)
+	}
+}
+
+// An unreadable candidate must not shadow a readable one further down the
+// search order.
+func TestGetYamlContentPrefersReadableCandidate(t *testing.T) {
+	diskFilename := newFAT32Disk(t, map[string][]byte{
+		"/simplek8s/simplek8s.yaml":     bytes.Repeat([]byte("a"), MaxConfigSize+1),
+		"/EFI/simplek8s/simplek8s.yaml": []byte("hello"),
+	})
+
+	where, content, err := getYamlContent([]string{diskFilename})
+	if err != nil {
+		t.Fatalf("getYamlContent() error = %v, want the readable candidate", err)
+	}
+	if string(content) != "hello" {
+		t.Fatalf("content = %q, want the readable candidate", content)
+	}
+	if !strings.HasSuffix(where, "/EFI/simplek8s/simplek8s.yaml") {
+		t.Fatalf("where = %q, want the readable candidate path", where)
 	}
 }

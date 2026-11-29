@@ -36,18 +36,23 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
-// osChown can be mocked in tests.
-var osChown = os.Chown
+// Wrappers that can be mocked in tests: checking the mounts of a new root must
+// not need a privileged mount(2).
+var (
+	osChown     = os.Chown
+	sysMount    = mount.Mount
+	populateDev = udev.PopulateDev
+)
 
 // Creates any necessary parent directories if they do not exist.
 // Set the correct permission and ownership for the filename.
 func ensureWriteFile(filename string, content []byte, mode fs.FileMode, uid int, gid int) error {
 	log.WithFields(log.Fields{
-		"filename": filename,
-		"content":  content,
-		"mode":     mode,
-		"uid":      uid,
-		"gid":      gid,
+		"filename":     filename,
+		"contentBytes": len(content),
+		"mode":         mode,
+		"uid":          uid,
+		"gid":          gid,
 	}).Trace("start")
 	defer log.Trace("end")
 
@@ -97,7 +102,6 @@ func safeJoin(where, cfgPath string) (string, error) {
 	return dst, nil
 }
 
-
 // rejectSymlinkComponents refuses paths that would traverse a symlink below
 // the new root. Mounts are applied before configured files, so an absolute
 // symlink from a mounted filesystem would otherwise resolve against the
@@ -123,10 +127,11 @@ func rejectSymlinkComponents(root, rel string) error {
 	return nil
 }
 
-// ensureBindSource creates the source of a bind mount when it does not
-// exist. When the target already exists as a regular file, create a file:
-// creating a directory there would make the bind fail. Otherwise keep the
-// historical behaviour of creating a directory.
+// ensureBindSource creates the source of a built-in bind mount (see
+// MountPoint.CreateSource) when it does not exist. When the target already
+// exists as a regular file, create a file: creating a directory there would
+// make the bind fail. Otherwise keep creating a directory: the built-in
+// backing directories (/var/etc, /var/home, ...) are all directories.
 func ensureBindSource(source, target string, mode os.FileMode) error {
 	if _, err := os.Lstat(source); err == nil {
 		return nil
@@ -148,6 +153,7 @@ func ensureBindSource(source, target string, mode os.FileMode) error {
 	}
 	return f.Close()
 }
+
 // isCriticalMount reports whether a mount failure must abort the boot.
 // Only /var and /etc are critical: every default bind (home, root, opt,
 // kubernetes, local) hangs off /var, and systemd needs /etc before exec.
@@ -183,6 +189,19 @@ func fsModuleHint(err error) string {
 	return fmt.Sprintf(" (kernel %s; /lib/modules only provides: %s)", release, strings.Join(sets, ", "))
 }
 
+// rootCause returns the innermost error, so a skipped mount reports the kernel
+// reason ("invalid argument") instead of the wrapped path pair it repeats in
+// the bullet.
+func rootCause(err error) error {
+	for {
+		inner := errors.Unwrap(err)
+		if inner == nil {
+			return err
+		}
+		err = inner
+	}
+}
+
 // deviceInventory summarizes the disk handles udev actually published, so a
 // mount source typo or an absent disk is visible in the error itself.
 func deviceInventory() string {
@@ -210,49 +229,73 @@ func deviceInventory() string {
 //   - simplek8s.yaml could defines more complex environments to mount /etc.
 func writeMounts(mounts []mount.MountPoint, where string) ([]string, error) {
 	log.WithFields(log.Fields{
-		"mounts": mounts,
-		"where":  where,
+		"mountCount": len(mounts),
+		"where":      where,
 	}).Trace("start")
 	defer log.Trace("end")
 
 	// Ensure that /dev is populated by udev. devtmpfs may already provide
 	// the device nodes needed by direct /dev/sdX mounts, so do not abort
 	// the boot just because udev is unavailable.
-	if err := udev.PopulateDev(); err != nil {
+	if err := populateDev(); err != nil {
 		log.WithField("udevErr", err).Warn("cannot populate /dev by udev, continuing with devtmpfs")
 	}
 
 	var warnings []string
 	for _, m := range mounts {
 		origTarget := m.Target
+
+		// Fix target for /sysroot mounts. Normally, all mountpoints must be
+		// relative to /sysroot. The target is validated before anything else:
+		// an invalid one must not create or touch a source.
+		target, err := safeJoin(where, m.Target)
+		if err != nil {
+			if err := mountFailure(&warnings, origTarget,
+				fmt.Sprintf("mount %s skipped: invalid target %s", origTarget, m.Target),
+				fmt.Errorf("invalid target %s: %w", m.Target, err)); err != nil {
+				return warnings, err
+			}
+			continue
+		}
+		m.Target = target
+
 		if m.Flags&mount.MountFlagBind != 0 {
-			// Fix source for bind mounts. A relative source is
-			// interpreted from the root of the new filesystem.
+			// Fix source for bind mounts. A relative source is interpreted
+			// from the root of the new filesystem.
 			sourcePath := m.Source
 			if !filepath.IsAbs(sourcePath) {
 				sourcePath = "/" + sourcePath
 			}
 			source, err := safeJoin(where, sourcePath)
 			if err != nil {
-				msg := fmt.Sprintf("skip mount %s: invalid source %s: %v", origTarget, m.Source, err)
-				if isCriticalMount(origTarget) {
-					return warnings, fmt.Errorf("cannot mount critical %s: %w", origTarget, err)
+				if err := mountFailure(&warnings, origTarget,
+					fmt.Sprintf("mount %s skipped: invalid source %s", origTarget, m.Source),
+					fmt.Errorf("invalid source %s: %w", m.Source, err)); err != nil {
+					return warnings, err
 				}
-				log.Warn(msg)
-				warnings = append(warnings, msg)
 				continue
 			}
 			m.Source = source
 
-			// Ensure the source exists for bind mounts.
-			targetPath, _ := safeJoin(where, origTarget)
-			if err := ensureBindSource(m.Source, targetPath, m.Chmod); err != nil {
-				msg := fmt.Sprintf("skip mount %s: cannot create source %s: %v", origTarget, m.Source, err)
-				if isCriticalMount(origTarget) {
-					return warnings, fmt.Errorf("cannot mount critical %s: %w", origTarget, err)
+			// A missing source is only created when the mount owns a built-in
+			// backing directory (ex: /var/home). A source named by the user in
+			// simplek8s.yaml is never invented: mounting an empty directory
+			// over a populated target would hide its content.
+			if m.CreateSource {
+				if err := ensureBindSource(m.Source, m.Target, m.Chmod); err != nil {
+					if err := mountFailure(&warnings, origTarget,
+						fmt.Sprintf("mount %s skipped: cannot create source %s", origTarget, m.Source),
+						fmt.Errorf("cannot create source %s: %w", m.Source, err)); err != nil {
+						return warnings, err
+					}
+					continue
 				}
-				log.Warn(msg)
-				warnings = append(warnings, msg)
+			} else if _, err := os.Lstat(m.Source); err != nil {
+				if err := mountFailure(&warnings, origTarget,
+					fmt.Sprintf("mount %s skipped: source %s does not exist", origTarget, m.Source),
+					fmt.Errorf("source %s does not exist: %w", m.Source, err)); err != nil {
+					return warnings, err
+				}
 				continue
 			}
 		}
@@ -261,42 +304,26 @@ func writeMounts(mounts []mount.MountPoint, where string) ([]string, error) {
 		// reports a bare ENOENT: tell a typo/missing disk (and list what IS
 		// present) apart from every other failure.
 		if m.Flags&mount.MountFlagBind == 0 && strings.HasPrefix(m.Source, "/dev/") && !common.IsPathExists(m.Source) {
-			err := fmt.Errorf("device %s does not exist (currently %s)", m.Source, deviceInventory())
-			if isCriticalMount(origTarget) {
-				return warnings, fmt.Errorf("cannot mount critical %s: %w", origTarget, err)
+			if err := mountFailure(&warnings, origTarget,
+				fmt.Sprintf("mount %s skipped: device %s does not exist", origTarget, m.Source),
+				fmt.Errorf("device %s does not exist (currently %s)", m.Source, deviceInventory())); err != nil {
+				return warnings, err
 			}
-			msg := fmt.Sprintf("skip mount %s: %v", origTarget, err)
-			log.Warn(msg)
-			warnings = append(warnings, msg)
 			continue
 		}
-
-		// Fix target for /sysroot mounts. Normally, all mountpoints
-		// must be relative to /sysroot.
-		target, err := safeJoin(where, m.Target)
-		if err != nil {
-			msg := fmt.Sprintf("skip mount %s: invalid target %s: %v", origTarget, m.Target, err)
-			if isCriticalMount(origTarget) {
-				return warnings, fmt.Errorf("cannot mount critical %s: %w", origTarget, err)
-			}
-			log.Warn(msg)
-			warnings = append(warnings, msg)
-			continue
-		}
-		m.Target = target
 
 		log.WithField("mountpoint", m).Trace()
-		if err := mount.Mount(m); err != nil {
+		if err := sysMount(m); err != nil {
 			// Name source, target AND data: the kernel EINVAL alone
 			// never says which option the filesystem rejected.
 			// On ENODEV, say why: missing/incompatible /lib/modules.
 			hint := fsModuleHint(err)
-			msg := fmt.Sprintf("skip mount %s: cannot mount %s in %s (data %q)%s: %v", origTarget, m.Source, m.Target, m.Data, hint, err)
+			detail := fmt.Sprintf("skip mount %s: cannot mount %s in %s (data %q)%s: %v", origTarget, m.Source, m.Target, m.Data, hint, err)
 			if isCriticalMount(origTarget) {
 				return warnings, fmt.Errorf("cannot mount critical %s (%s in %s, data %q)%s: %w", origTarget, m.Source, m.Target, m.Data, hint, err)
 			}
-			log.Warn(msg)
-			warnings = append(warnings, msg)
+			log.Warn(detail)
+			warnings = append(warnings, fmt.Sprintf("mount %s skipped: %v", origTarget, rootCause(err)))
 			continue
 		}
 	}
@@ -304,10 +331,22 @@ func writeMounts(mounts []mount.MountPoint, where string) ([]string, error) {
 	return warnings, nil
 }
 
+// mountFailure reports a mount that cannot be applied. A critical target (/etc,
+// /var) aborts the boot, because everything else hangs off them; any other
+// target is skipped with a warning so the machine still boots.
+func mountFailure(warnings *[]string, target, warning string, err error) error {
+	if isCriticalMount(target) {
+		return fmt.Errorf("cannot mount critical %s: %w", target, err)
+	}
+	log.Warnf("skip mount %s: %v", target, err)
+	*warnings = append(*warnings, warning)
+	return nil
+}
+
 func writeShadows(shadows []passwd.Shadow, where string) error {
 	log.WithFields(log.Fields{
-		"shadows": shadows,
-		"where":   where,
+		"shadowCount": len(shadows),
+		"where":       where,
 	}).Trace("start")
 	defer log.Trace("end")
 
@@ -338,8 +377,8 @@ func writeShadows(shadows []passwd.Shadow, where string) error {
 
 func writeGroups(groups []passwd.Group, where string) error {
 	log.WithFields(log.Fields{
-		"groups": groups,
-		"where":  where,
+		"groupCount": len(groups),
+		"where":      where,
 	}).Trace("start")
 	defer log.Trace("end")
 
@@ -362,8 +401,8 @@ func writeGroups(groups []passwd.Group, where string) error {
 
 func writeUsers(users []passwd.User, where string) error {
 	log.WithFields(log.Fields{
-		"users": users,
-		"where": where,
+		"userCount": len(users),
+		"where":     where,
 	}).Trace("start")
 	defer log.Trace("end")
 
@@ -434,69 +473,100 @@ func writeLinks(links []sysroot.Link, where string) error {
 	return nil
 }
 
-func writeDirectories(directories []sysroot.Directory, where string) error {
+// writeDirectories creates the configured directories. It returns the warnings
+// collected on the way: emptying a directory that holds a mounted descendant is
+// skipped, since it would delete the content of another filesystem.
+func writeDirectories(directories []sysroot.Directory, where string) ([]string, error) {
 	log.WithFields(log.Fields{
 		"directories": directories,
 		"where":       where,
 	}).Trace("start")
 	defer log.Trace("end")
 
+	var warnings []string
 	for _, d := range directories {
 		dst, err := safeJoin(where, d.Path)
 		if err != nil {
-			return err
+			return warnings, err
 		}
 
 		// `overwrite: true` empties the directory, as documented. Never
-		// empty a mountpoint: its content belongs to another filesystem.
+		// empty a mountpoint nor a directory holding one: os.RemoveAll follows
+		// the descendant mount and deletes the content of another filesystem.
 		if d.Overwrite {
-			if isMountpoint(dst) {
-				log.WithField("path", dst).Warn("skip emptying a mountpoint")
+			mounted, err := hasMountpoint(dst)
+			if err != nil {
+				warning := fmt.Sprintf("directory %s not emptied: cannot inspect mountpoints: %v", d.Path, err)
+				log.WithField("path", dst).Warn(warning)
+				warnings = append(warnings, warning)
+			} else if mounted {
+				warning := fmt.Sprintf("directory %s not emptied: it is or contains a mountpoint", d.Path)
+				log.WithField("path", dst).Warn(warning)
+				warnings = append(warnings, warning)
 			} else if err := os.RemoveAll(dst); err != nil {
-				return fmt.Errorf("cannot empty directory %s: %w", dst, err)
+				return warnings, fmt.Errorf("cannot empty directory %s: %w", dst, err)
 			}
 		}
 
 		if err := os.MkdirAll(dst, d.Mode); err != nil {
-			return fmt.Errorf("cannot create directory %s: %w", dst, err)
+			return warnings, fmt.Errorf("cannot create directory %s: %w", dst, err)
 		}
 		// MkdirAll keeps the mode of existing directories and honours the
 		// umask for new ones, so enforce both explicitly. chown must run
 		// before chmod because changing owner clears setgid.
 		if err := osChown(dst, d.UID, d.GID); err != nil {
-			return fmt.Errorf("cannot chown directory %s: %w", dst, err)
+			return warnings, fmt.Errorf("cannot chown directory %s: %w", dst, err)
 		}
 		if err := os.Chmod(dst, d.Mode); err != nil {
-			return fmt.Errorf("cannot chmod directory %s: %w", dst, err)
+			return warnings, fmt.Errorf("cannot chmod directory %s: %w", dst, err)
 		}
 	}
 
-	return nil
+	return warnings, nil
 }
 
-// isMountpoint reports whether path is currently a mount target.
-func isMountpoint(path string) bool {
+// mountTargets returns the targets that are currently mounted. It is a
+// variable so tests can inject them: checking for mountpoints needs no
+// privileged mount.
+var mountTargets = func() ([]string, error) {
 	data, err := os.ReadFile("/proc/self/mounts")
 	if err != nil {
-		return false
+		return nil, err
 	}
 	entries, err := procfs.ParseMounts(string(data))
 	if err != nil {
-		return false
+		return nil, err
+	}
+	targets := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		targets = append(targets, entry.Target)
+	}
+	return targets, nil
+}
+
+// hasMountpoint reports whether path is a mountpoint or contains one. Emptying
+// such a directory must be skipped: os.RemoveAll would follow the descendant
+// mount and delete the contents of another filesystem. An unreadable mount table
+// is returned as an error so callers fail closed and preserve the directory.
+func hasMountpoint(path string) (bool, error) {
+	targets, err := mountTargets()
+	if err != nil {
+		return false, err
 	}
 	clean := filepath.Clean(path)
-	for _, entry := range entries {
-		if filepath.Clean(entry.Target) == clean {
-			return true
+	for _, target := range targets {
+		target = filepath.Clean(target)
+		if target == clean || strings.HasPrefix(target, clean+string(os.PathSeparator)) {
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 func writeFiles(files []sysroot.File, where string) error {
 	log.WithFields(log.Fields{
-		"files": files,
-		"where": where,
+		"fileCount": len(files),
+		"where":     where,
 	}).Trace("start")
 	defer log.Trace("end")
 
@@ -555,6 +625,67 @@ func writeNonPersistentSession(sr *sysroot.Sysroot) error {
 	return nil
 }
 
+// warningsOnScreen is how many boot warnings the login banner lists. A broken
+// config can produce dozens, and they would push the login prompt off screen.
+const warningsOnScreen = 5
+
+// warningsWidth is the wrapping width of the banner: 80 columns minus a
+// margin, because agetty breaks longer lines wherever they overflow and the
+// leftover would look like another warning.
+const warningsWidth = 76
+
+// writeWarnings renders every warning collected during boot as a single issue
+// banner, so the login screen says what went wrong instead of pointing at a
+// log file. The full, unwrapped text is already in the kernel log: every
+// warning is logged when it is produced.
+func writeWarnings(sr *sysroot.Sysroot) {
+	if len(sr.Warnings) == 0 {
+		return
+	}
+
+	var b strings.Builder
+	b.WriteString("\n\\e{yellow}Warnings:\\e{reset}\n")
+	for i, warning := range sr.Warnings {
+		if i == warningsOnScreen {
+			fmt.Fprintf(&b, "- and %d more (see dmesg)\n", len(sr.Warnings)-warningsOnScreen)
+			break
+		}
+		writeWarningBullet(&b, warning)
+	}
+
+	sr.Files = common.UpdateOrAppend(sr.Files, sysroot.File{
+		Overwrite: true,
+		Filename:  "/run/issue.d/79-warnings.issue",
+		Content:   []byte(b.String()),
+		Mode:      0o644,
+		UID:       0,
+		GID:       0,
+	}, func(a, b sysroot.File) bool {
+		return a.Filename == b.Filename
+	})
+}
+
+// writeWarningBullet writes one warning as a "- " bullet wrapped at
+// warningsWidth, indenting the continuation lines so a long message is not
+// mistaken for several warnings.
+func writeWarningBullet(b *strings.Builder, warning string) {
+	words := strings.Fields(warning)
+	if len(words) == 0 {
+		return
+	}
+
+	line := "- " + words[0]
+	for _, word := range words[1:] {
+		if len(line)+1+len(word) > warningsWidth {
+			b.WriteString(line + "\n")
+			line = "  " + word
+			continue
+		}
+		line += " " + word
+	}
+	b.WriteString(line + "\n")
+}
+
 // Write populates a directory `where` with the contents of a Sysroot using
 // Systemd toolsets as tmpfiles and sysusers.
 //
@@ -579,40 +710,24 @@ func Write(sr *sysroot.Sysroot, where string) error {
 		log.WithError(err).Error("cannot write mounts")
 		return err
 	}
-	if len(mountWarnings) > 0 {
-		body := strings.Join(mountWarnings, "\n") + "\n"
-		sr.Files = common.UpdateOrAppend(sr.Files, sysroot.File{
-			Overwrite: true,
-			Filename:  "/run/simplek8s/mount-warnings.log",
-			Content:   []byte(body),
-			Mode:      0o400,
-			UID:       0,
-			GID:       0,
-		}, func(a, b sysroot.File) bool {
-			return a.Filename == b.Filename
-		})
-		banner := fmt.Sprintf("\n\\e{yellow}some mounts were skipped (%d). See /run/simplek8s/mount-warnings.log\\e{reset}\n", len(mountWarnings))
-		sr.Files = common.UpdateOrAppend(sr.Files, sysroot.File{
-			Overwrite: true,
-			Filename:  "/run/issue.d/82-mount-warnings.issue",
-			Content:   []byte(banner),
-			Mode:      0o644,
-			UID:       0,
-			GID:       0,
-		}, func(a, b sysroot.File) bool {
-			return a.Filename == b.Filename
-		})
-	}
-	if err := writeLinks(sr.Links, where); err != nil {
-		log.WithError(err).Error("cannot write links")
-		return err
-	}
-	if err := writeDirectories(sr.Directories, where); err != nil {
+	sr.Warnings = append(sr.Warnings, mountWarnings...)
+	// Directories go before links and files: emptying an overwrite directory
+	// would delete a link or a file created by this same config. Files go
+	// before links so a hard link can point at a file declared above: a hard
+	// link needs its target to exist.
+	directoryWarnings, err := writeDirectories(sr.Directories, where)
+	if err != nil {
 		log.WithError(err).Error("cannot write directories")
 		return err
 	}
+	sr.Warnings = append(sr.Warnings, directoryWarnings...)
+	writeWarnings(sr)
 	if err := writeFiles(sr.Files, where); err != nil {
 		log.WithError(err).Error("cannot write files")
+		return err
+	}
+	if err := writeLinks(sr.Links, where); err != nil {
+		log.WithError(err).Error("cannot write links")
 		return err
 	}
 	if err := writeShadows(sr.Shadows, where); err != nil {
