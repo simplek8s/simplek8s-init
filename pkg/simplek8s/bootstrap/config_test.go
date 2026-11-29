@@ -27,7 +27,6 @@ import (
 	"github.com/diskfs/go-diskfs/filesystem"
 	"github.com/diskfs/go-diskfs/partition/gpt"
 	"github.com/goccy/go-yaml"
-	"go.openly.dev/pointy"
 
 	"github.com/simplek8s/simplek8s-init/pkg/linux/mount"
 )
@@ -45,7 +44,7 @@ users:
 		Users: []User{
 			{
 				Name:         "user1",
-				PasswordHash: pointy.String("password1"),
+				PasswordHash: new("password1"),
 				SSHAuthorizedKeys: []string{
 					"something",
 				},
@@ -67,14 +66,14 @@ func Test_simple_unmarshal(t *testing.T) {
 		Users: []User{
 			{
 				Name:         "user1",
-				PasswordHash: pointy.String("password1"),
+				PasswordHash: new("password1"),
 				SSHAuthorizedKeys: []string{
 					"something",
 				},
 			},
 			{
 				Name:         "user2",
-				PasswordHash: pointy.String("password2"),
+				PasswordHash: new("password2"),
 				SSHAuthorizedKeys: []string{
 					"something_more",
 				},
@@ -134,7 +133,7 @@ storage:
 					Files: []File{
 						{
 							Path: "/etc/systemd/network/50-en-static.network",
-							Content: pointy.String(`[Match]
+							Content: new(`[Match]
 Name=en*
 
 [Network]

@@ -33,7 +33,6 @@ import (
 	sr "github.com/simplek8s/simplek8s-init/pkg/simplek8s/sysroot"
 
 	log "github.com/sirupsen/logrus"
-	"go.openly.dev/pointy"
 )
 
 // appendWarning records a non-fatal content error: the offending entry is
@@ -430,7 +429,7 @@ func determineUIDGID(sysroot *sr.Sysroot, user User) (int, int, bool) {
 			sysroot.Groups = common.UpdateOrAppend(sysroot.Groups, group, func(a, b passwd.Group) bool {
 				return a.GID == b.GID
 			})
-			gid = pointy.Int(0)
+			gid = new(0)
 		}
 		return common.Get(user.UID, 0), common.Get(user.GID, *gid), true
 	}

@@ -28,8 +28,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func ip(v int) *int { return &v }
-
 // --- Helpers / fake types ---
 
 // fakeFS always returns error on Open (used to test open error in copyRegular).
@@ -115,7 +113,7 @@ func Test_getOptionsWithDefaults_nil_and_provided(t *testing.T) {
 
 	// provided options with Fsys set -> root must equal src argument and preserve flags propagate
 	fsmap := os.DirFS(".")
-	in := &CopyOptions{Fsys: fsmap, DirPerm: 0755, FilePerm: 0644, Uid: ip(10), Gid: ip(11), PreserveAll: true}
+	in := &CopyOptions{Fsys: fsmap, DirPerm: 0755, FilePerm: 0644, Uid: new(10), Gid: new(11), PreserveAll: true}
 	root2, opt2 := getOptionsWithDefaults(in, "someRoot")
 	if root2 != "someRoot" {
 		t.Fatalf("expected root equal to src when Fsys provided")
@@ -276,7 +274,7 @@ func Test_copySymlink_readlink_error_and_success(t *testing.T) {
 	// restore after subtest
 	defer func() { sysReadlink = origReadlink }()
 
-	opt := &CopyOptions{Uid: ip(os.Getuid()), Gid: ip(os.Getgid())}
+	opt := &CopyOptions{Uid: new(os.Getuid()), Gid: new(os.Getgid())}
 
 	fi, err := os.Lstat(link)
 	if err != nil {
@@ -359,7 +357,7 @@ func Test_preserveOwnership_various_cases(t *testing.T) {
 
 	// Case 2: explicit Uid/Gid override
 	called.uid, called.gid = -1, -1
-	opt2 := &CopyOptions{Uid: ip(7), Gid: ip(8)}
+	opt2 := &CopyOptions{Uid: new(7), Gid: new(8)}
 	if err := preserveOwnership(fi, filepath.Join(td, "dst2"), opt2); err != nil {
 		t.Fatalf("preserveOwnership override returned error: %v", err)
 	}

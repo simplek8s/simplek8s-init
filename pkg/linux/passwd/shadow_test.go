@@ -20,8 +20,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"go.openly.dev/pointy"
 )
 
 func TestShadow_GetNumberOfDaysFrom1970(t *testing.T) {
@@ -88,13 +86,13 @@ var tests = []struct {
 		shadow: Shadow{
 			Name:        "user",
 			Password:    "$6$ejpbGffFgwYbUM6w$MW33ZDY3ObdVdN6Jxrj4TFZrO0wKKW65xE..2Z/nn8mMlIkIK6AThTW4JL6ZibKK2S5/0leA9UVJLNVzjaCLh0",
-			LastChanged: pointy.Int(18381),
-			Minimum:     pointy.Int(0),
-			Maximum:     pointy.Int(99999),
-			Warn:        pointy.Int(7),
-			Inactive:    pointy.Int(30),
-			Expire:      pointy.Int(0),
-			Reserved:    pointy.Int(0),
+			LastChanged: new(18381),
+			Minimum:     new(0),
+			Maximum:     new(99999),
+			Warn:        new(7),
+			Inactive:    new(30),
+			Expire:      new(0),
+			Reserved:    new(0),
 		},
 		shadowAsString: "user:$6$ejpbGffFgwYbUM6w$MW33ZDY3ObdVdN6Jxrj4TFZrO0wKKW65xE..2Z/nn8mMlIkIK6AThTW4JL6ZibKK2S5/0leA9UVJLNVzjaCLh0:18381:0:99999:7:30:0:0",
 		wantErr:        false,

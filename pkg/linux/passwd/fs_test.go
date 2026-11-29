@@ -21,8 +21,6 @@ import (
 	"testing"
 
 	"github.com/simplek8s/simplek8s-init/pkg/linux/passwd"
-
-	"go.openly.dev/pointy"
 )
 
 func TestReadShadowFile_OK(t *testing.T) {
@@ -57,7 +55,7 @@ func TestWriteShadows_OldDoesNotExists(t *testing.T) {
 	data := []passwd.Shadow{
 		passwd.NewShadow(passwd.Shadow{
 			Name:        "root",
-			LastChanged: pointy.Int(0),
+			LastChanged: new(0),
 		}),
 	}
 
@@ -81,7 +79,7 @@ func TestWriteShadows_Atomicity(t *testing.T) {
 	data := []passwd.Shadow{
 		passwd.NewShadow(passwd.Shadow{
 			Name:        "root",
-			LastChanged: pointy.Int(0),
+			LastChanged: new(0),
 		}),
 	}
 	os.WriteFile(tmp, []byte("old\n"), 0644)
