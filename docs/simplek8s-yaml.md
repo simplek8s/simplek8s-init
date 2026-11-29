@@ -6,6 +6,12 @@ The file `simplek8s.yaml` is a YAML document conforming to the following specifi
 
 > All fields marked in italic are optional. Deprecated fields are struck through.
 
+The file is capped at 1 MiB. It is read from a FAT partition into initramfs
+memory, so the cap bounds a corrupt or hostile file, not a usage quota: a real
+configuration is a few kilobytes, and it matches the 1 MiB that systemd allows
+for a credential and the Kubernetes API allows for a Secret or ConfigMap.
+Larger payloads belong to [external fetching](#roadmap), not to this file.
+
 - _`version`_ (string): Default is "1", the only supported version. Any other
   version, and any unknown field, is rejected so a typo cannot silently
   produce a partial configuration. The key may be omitted: the image

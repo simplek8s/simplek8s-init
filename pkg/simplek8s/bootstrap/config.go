@@ -42,7 +42,12 @@ const (
 	ConfigVersion1         = "1"
 	DefaultBlockdevTimeout = 1 * time.Second
 	// MaxConfigSize caps how much of a candidate simplek8s.yaml is read.
-	// The file lives on a FAT partition and is parsed in the initramfs.
+	// The file lives on a FAT partition and is parsed in the initramfs, so
+	// the cap bounds a corrupt or hostile file, not a usage quota: a real
+	// configuration is a few KiB. 1 MiB is what systemd allows for a single
+	// credential (CREDENTIAL_SIZE_MAX) and what the Kubernetes API allows
+	// for a Secret or ConfigMap (MaxSecretSize). Larger payloads belong to
+	// external fetching, not to the yaml.
 	MaxConfigSize = 1 << 20 // 1 MiB
 )
 
