@@ -375,3 +375,39 @@ func TestParseFileModeSpecialBits(t *testing.T) {
 		}
 	}
 }
+
+// The image generator in simplek8s-buildroot writes simplek8s.yaml without a
+// version key, and nodes in the field run such a file, so an absent version
+// must mean "1". The deprecated key names are covered too: they are what those
+// deployed files use.
+func TestUnmarshalVersionIsOptional(t *testing.T) {
+	doc := `users:
+  - name: "root"
+    passwordHash: "$6$hash"
+    sshAuthorizedKeys:
+      - "ssh-ed25519 AAAATEST"
+storage:
+  mounts:
+    - what: /dev/disk/by-label/var
+      where: /var
+`
+	cfg, err := unmarshal([]byte(doc))
+	if err != nil {
+		t.Fatalf("unmarshal() error = %v", err)
+	}
+	if cfg.Version != ConfigVersion1 {
+		t.Fatalf("Version = %q, want %q", cfg.Version, ConfigVersion1)
+	}
+	if len(cfg.Users) != 1 {
+		t.Fatalf("Users = %d, want 1", len(cfg.Users))
+	}
+	if cfg.Users[0].PasswordHash == nil {
+		t.Fatal("passwordHash was not carried over to password_hash")
+	}
+	if len(cfg.Users[0].SSHAuthorizedKeys) != 1 {
+		t.Fatalf("sshAuthorizedKeys = %d, want 1", len(cfg.Users[0].SSHAuthorizedKeys))
+	}
+	if cfg.Storage == nil || len(cfg.Storage.Mounts) != 1 {
+		t.Fatal("storage.mounts was not decoded")
+	}
+}

@@ -6,8 +6,10 @@ The file `simplek8s.yaml` is a YAML document conforming to the following specifi
 
 > All fields marked in italic are optional. Deprecated fields are struck through.
 
-- `version` (string): Must be `1`. Unsupported versions and unknown fields are
-  rejected, so a typo cannot silently produce a partial configuration.
+- _`version`_ (string): Default is "1", the only supported version. Any other
+  version, and any unknown field, is rejected so a typo cannot silently
+  produce a partial configuration. The key may be omitted: the image
+  generator in `simplek8s-buildroot` writes `simplek8s.yaml` without it.
 - _`users`_ (list of objects):
   - `name` (string): User name. Names are restricted to letters, digits,
     `_`, `-` and `.`, and may not start with `-` or `.`.
