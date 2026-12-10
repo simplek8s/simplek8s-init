@@ -9,22 +9,73 @@ permissions:
 
 jobs:
   test:
+    name: Test and build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - name: Check out source
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
 
-      - name: Check formatting
-        run: test -z "$(gofmt -l cmd internal pkg)"
+      - name: Run lint, format, vet, and unit tests
+        env:
+          GOCYCLO_VERSION: v0.6.0
+          MISSPELL_VERSION: v0.3.4
+        run: make test
 
-      - name: Vet
-        run: go vet ./...
+      - name: Build all packages
+        run: go build ./...
 
-      - name: Test
+      - name: Run race tests
         run: go test -race ./...
 
-      - name: Build
-        run: go build ./...
+      - name: Cross-build Linux amd64 and arm64 binaries
+        run: make build BUILD_VERSION=ci BUILD_DIR="${RUNNER_TEMP}/ci-build"
+
+  release:
+    name: Publish tagged GitHub release
+    needs: test
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out tagged source
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build release binaries
+        run: make build BUILD_VERSION="${GITHUB_REF_NAME}" BUILD_DIR="${RUNNER_TEMP}/release-build"
+
+      - name: Generate SHA-256 checksums
+        run: |
+          cd "${RUNNER_TEMP}/release-build"
+          sha256sum \
+            "simplek8s-init.${GITHUB_REF_NAME}.x86-64" \
+            "simplek8s-init.${GITHUB_REF_NAME}.arm64" \
+            > SHA256SUMS
+
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v3
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          tag_name: ${{ github.ref_name }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            ${{ runner.temp }}/release-build/simplek8s-init.${{ github.ref_name }}.x86-64
+            ${{ runner.temp }}/release-build/simplek8s-init.${{ github.ref_name }}.arm64
+            ${{ runner.temp }}/release-build/SHA256SUMS

@@ -458,13 +458,24 @@ func TestFeedSysrootResolvesRootOwnerWithoutDeclaration(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	assertRootOwnedLink(t, sysroot)
+	assertRootOwnedDirectory(t, sysroot)
+	assertRootOwnedFile(t, sysroot)
+	assertUnknownOwnerWarning(t, sysroot)
+}
+
+func assertRootOwnedLink(t *testing.T, sysroot *sr.Sysroot) {
+	t.Helper()
 	if len(sysroot.Links) != 1 || sysroot.Links[0].Path != "/etc/oklink" {
 		t.Fatalf("unexpected links: %+v", sysroot.Links)
 	}
 	if sysroot.Links[0].UID != 0 || sysroot.Links[0].GID != 0 {
 		t.Fatalf("link owner = %d:%d, want 0:0", sysroot.Links[0].UID, sysroot.Links[0].GID)
 	}
+}
 
+func assertRootOwnedDirectory(t *testing.T, sysroot *sr.Sysroot) {
+	t.Helper()
 	foundDir := false
 	for _, d := range sysroot.Directories {
 		if d.Path != "/root/owneddir" {
@@ -478,7 +489,10 @@ func TestFeedSysrootResolvesRootOwnerWithoutDeclaration(t *testing.T) {
 	if !foundDir {
 		t.Fatalf("directory with root owner was skipped: %+v", sysroot.Directories)
 	}
+}
 
+func assertRootOwnedFile(t *testing.T, sysroot *sr.Sysroot) {
+	t.Helper()
 	foundFile := false
 	for _, f := range sysroot.Files {
 		if f.Filename != "/etc/ownedfile" {
@@ -492,7 +506,10 @@ func TestFeedSysrootResolvesRootOwnerWithoutDeclaration(t *testing.T) {
 	if !foundFile {
 		t.Fatalf("file with root owner was skipped: %+v", sysroot.Files)
 	}
+}
 
+func assertUnknownOwnerWarning(t *testing.T, sysroot *sr.Sysroot) {
+	t.Helper()
 	warned := false
 	for _, w := range sysroot.Warnings {
 		if strings.Contains(w, "nosuch") && strings.Contains(w, "invalid owner") {

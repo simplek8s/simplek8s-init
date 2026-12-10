@@ -359,21 +359,6 @@ func TestEnsureBindSourceCreatesFileOrDirectory(t *testing.T) {
 }
 
 func TestWriteWarningsIssue(t *testing.T) {
-	issue := func(t *testing.T, warnings []string) string {
-		t.Helper()
-		sr := &sysroot.Sysroot{Warnings: warnings}
-		writeWarnings(sr)
-		for _, f := range sr.Files {
-			if f.Filename == "/run/issue.d/79-warnings.issue" {
-				if f.Mode != 0o644 {
-					t.Fatalf("mode = %v, want 0644", f.Mode)
-				}
-				return string(f.Content)
-			}
-		}
-		return ""
-	}
-
 	t.Run("no warnings, no banner", func(t *testing.T) {
 		sr := &sysroot.Sysroot{}
 		writeWarnings(sr)
@@ -383,7 +368,7 @@ func TestWriteWarningsIssue(t *testing.T) {
 	})
 
 	t.Run("one bullet per warning", func(t *testing.T) {
-		got := issue(t, []string{"file skipped: invalid owner", "mount /home skipped: no device"})
+		got := warningIssueForTest(t, []string{"file skipped: invalid owner", "mount /home skipped: no device"})
 		want := "\n\\e{yellow}Warnings:\\e{reset}\n" +
 			"- file skipped: invalid owner\n" +
 			"- mount /home skipped: no device\n"
@@ -393,7 +378,7 @@ func TestWriteWarningsIssue(t *testing.T) {
 	})
 
 	t.Run("caps the list", func(t *testing.T) {
-		got := issue(t, []string{"1", "2", "3", "4", "5", "6", "7"})
+		got := warningIssueForTest(t, []string{"1", "2", "3", "4", "5", "6", "7"})
 		if !strings.Contains(got, "- and 2 more (see dmesg)\n") {
 			t.Fatalf("issue = %q, want the overflow line", got)
 		}
@@ -403,25 +388,44 @@ func TestWriteWarningsIssue(t *testing.T) {
 	})
 
 	t.Run("wraps long warnings", func(t *testing.T) {
-		got := issue(t, []string{strings.Repeat("word ", 40)})
-
-		lines := 0
-		for _, line := range strings.Split(got, "\n") {
-			if line == "" || strings.HasPrefix(line, "\\e{") {
-				continue
-			}
-			lines++
-			if len(line) > warningsWidth {
-				t.Fatalf("line %q is %d bytes, want <= %d", line, len(line), warningsWidth)
-			}
-			if strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "  ") {
-				t.Fatalf("continuation line %q wants a two-space indent", line)
-			}
-		}
-		if lines < 2 {
-			t.Fatalf("long warning was not wrapped: %q", got)
-		}
+		got := warningIssueForTest(t, []string{strings.Repeat("word ", 40)})
+		assertWarningIssueWrapped(t, got)
 	})
+}
+
+func warningIssueForTest(t *testing.T, warnings []string) string {
+	t.Helper()
+	sr := &sysroot.Sysroot{Warnings: warnings}
+	writeWarnings(sr)
+	for _, f := range sr.Files {
+		if f.Filename == "/run/issue.d/79-warnings.issue" {
+			if f.Mode != 0o644 {
+				t.Fatalf("mode = %v, want 0644", f.Mode)
+			}
+			return string(f.Content)
+		}
+	}
+	return ""
+}
+
+func assertWarningIssueWrapped(t *testing.T, got string) {
+	t.Helper()
+	lines := 0
+	for _, line := range strings.Split(got, "\n") {
+		if line == "" || strings.HasPrefix(line, "\\e{") {
+			continue
+		}
+		lines++
+		if len(line) > warningsWidth {
+			t.Fatalf("line %q is %d bytes, want <= %d", line, len(line), warningsWidth)
+		}
+		if strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "  ") {
+			t.Fatalf("continuation line %q wants a two-space indent", line)
+		}
+	}
+	if lines < 2 {
+		t.Fatalf("long warning was not wrapped: %q", got)
+	}
 }
 
 // stubMountTargets replaces the mount targets seen by the writer: checking for

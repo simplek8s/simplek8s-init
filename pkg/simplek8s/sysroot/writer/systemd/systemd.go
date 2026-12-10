@@ -244,71 +244,13 @@ func writeMounts(mounts []mount.MountPoint, where string) ([]string, error) {
 	var warnings []string
 	for _, m := range mounts {
 		origTarget := m.Target
-
-		// Fix target for /sysroot mounts. Normally, all mountpoints must be
-		// relative to /sysroot. The target is validated before anything else:
-		// an invalid one must not create or touch a source.
-		target, err := safeJoin(where, m.Target)
+		var skip bool
+		var err error
+		m, skip, err = prepareMount(m, where, &warnings)
 		if err != nil {
-			if err := mountFailure(&warnings, origTarget,
-				fmt.Sprintf("mount %s skipped: invalid target %s", origTarget, m.Target),
-				fmt.Errorf("invalid target %s: %w", m.Target, err)); err != nil {
-				return warnings, err
-			}
-			continue
+			return warnings, err
 		}
-		m.Target = target
-
-		if m.Flags&mount.MountFlagBind != 0 {
-			// Fix source for bind mounts. A relative source is interpreted
-			// from the root of the new filesystem.
-			sourcePath := m.Source
-			if !filepath.IsAbs(sourcePath) {
-				sourcePath = "/" + sourcePath
-			}
-			source, err := safeJoin(where, sourcePath)
-			if err != nil {
-				if err := mountFailure(&warnings, origTarget,
-					fmt.Sprintf("mount %s skipped: invalid source %s", origTarget, m.Source),
-					fmt.Errorf("invalid source %s: %w", m.Source, err)); err != nil {
-					return warnings, err
-				}
-				continue
-			}
-			m.Source = source
-
-			// A missing source is only created when the mount owns a built-in
-			// backing directory (ex: /var/home). A source named by the user in
-			// simplek8s.yaml is never invented: mounting an empty directory
-			// over a populated target would hide its content.
-			if m.CreateSource {
-				if err := ensureBindSource(m.Source, m.Target, m.Chmod); err != nil {
-					if err := mountFailure(&warnings, origTarget,
-						fmt.Sprintf("mount %s skipped: cannot create source %s", origTarget, m.Source),
-						fmt.Errorf("cannot create source %s: %w", m.Source, err)); err != nil {
-						return warnings, err
-					}
-					continue
-				}
-			} else if _, err := os.Lstat(m.Source); err != nil {
-				if err := mountFailure(&warnings, origTarget,
-					fmt.Sprintf("mount %s skipped: source %s does not exist", origTarget, m.Source),
-					fmt.Errorf("source %s does not exist: %w", m.Source, err)); err != nil {
-					return warnings, err
-				}
-				continue
-			}
-		}
-
-		// Device sources must exist before mount(2), which otherwise only
-		// reports a bare ENOENT: tell a typo/missing disk (and list what IS
-		// present) apart from every other failure.
-		if m.Flags&mount.MountFlagBind == 0 && strings.HasPrefix(m.Source, "/dev/") && !common.IsPathExists(m.Source) {
-			if err := mountFailure(&warnings, origTarget,
-				fmt.Sprintf("mount %s skipped: device %s does not exist", origTarget, m.Source),
-				fmt.Errorf("device %s does not exist (currently %s)", m.Source, deviceInventory())); err != nil {
-				return warnings, err
-			}
+		if skip {
 			continue
 		}
 
@@ -329,6 +271,88 @@ func writeMounts(mounts []mount.MountPoint, where string) ([]string, error) {
 	}
 
 	return warnings, nil
+}
+
+func prepareMount(m mount.MountPoint, where string, warnings *[]string) (mount.MountPoint, bool, error) {
+	origTarget := m.Target
+
+	// Fix target for /sysroot mounts. Normally, all mountpoints must be
+	// relative to /sysroot. The target is validated before anything else:
+	// an invalid one must not create or touch a source.
+	target, err := safeJoin(where, m.Target)
+	if err != nil {
+		if err := mountFailure(warnings, origTarget,
+			fmt.Sprintf("mount %s skipped: invalid target %s", origTarget, m.Target),
+			fmt.Errorf("invalid target %s: %w", m.Target, err)); err != nil {
+			return m, false, err
+		}
+		return m, true, nil
+	}
+	m.Target = target
+
+	if m.Flags&mount.MountFlagBind != 0 {
+		var skip bool
+		m, skip, err = prepareBindMount(m, where, origTarget, warnings)
+		if err != nil || skip {
+			return m, skip, err
+		}
+	}
+	// Device sources must exist before mount(2), which otherwise only
+	// reports a bare ENOENT: tell a typo/missing disk (and list what IS
+	// present) apart from every other failure.
+	if m.Flags&mount.MountFlagBind == 0 && strings.HasPrefix(m.Source, "/dev/") && !common.IsPathExists(m.Source) {
+		if err := mountFailure(warnings, origTarget,
+			fmt.Sprintf("mount %s skipped: device %s does not exist", origTarget, m.Source),
+			fmt.Errorf("device %s does not exist (currently %s)", m.Source, deviceInventory())); err != nil {
+			return m, false, err
+		}
+		return m, true, nil
+	}
+
+	return m, false, nil
+}
+
+func prepareBindMount(m mount.MountPoint, where, origTarget string, warnings *[]string) (mount.MountPoint, bool, error) {
+	// Fix source for bind mounts. A relative source is interpreted
+	// from the root of the new filesystem.
+	sourcePath := m.Source
+	if !filepath.IsAbs(sourcePath) {
+		sourcePath = "/" + sourcePath
+	}
+	source, err := safeJoin(where, sourcePath)
+	if err != nil {
+		if err := mountFailure(warnings, origTarget,
+			fmt.Sprintf("mount %s skipped: invalid source %s", origTarget, m.Source),
+			fmt.Errorf("invalid source %s: %w", m.Source, err)); err != nil {
+			return m, false, err
+		}
+		return m, true, nil
+	}
+	m.Source = source
+
+	// A missing source is only created when the mount owns a built-in
+	// backing directory (ex: /var/home). A source named by the user in
+	// simplek8s.yaml is never invented: mounting an empty directory
+	// over a populated target would hide its content.
+	if m.CreateSource {
+		if err := ensureBindSource(m.Source, m.Target, m.Chmod); err != nil {
+			if err := mountFailure(warnings, origTarget,
+				fmt.Sprintf("mount %s skipped: cannot create source %s", origTarget, m.Source),
+				fmt.Errorf("cannot create source %s: %w", m.Source, err)); err != nil {
+				return m, false, err
+			}
+			return m, true, nil
+		}
+	} else if _, err := os.Lstat(m.Source); err != nil {
+		if err := mountFailure(warnings, origTarget,
+			fmt.Sprintf("mount %s skipped: source %s does not exist", origTarget, m.Source),
+			fmt.Errorf("source %s does not exist: %w", m.Source, err)); err != nil {
+			return m, false, err
+		}
+		return m, true, nil
+	}
+
+	return m, false, nil
 }
 
 // mountFailure reports a mount that cannot be applied. A critical target (/etc,

@@ -263,14 +263,9 @@ func mkdirAllWithMode(path string, mode os.FileMode) error {
 // the offending configuration. The reverse mismatch is reported as well.
 func prepareTarget(mount MountPoint) error {
 	isFile, known := bindSourceKind(mount)
-
 	if known {
-		info, err := os.Stat(mount.Target)
-		switch {
-		case err == nil && isFile && info.IsDir():
-			return fmt.Errorf("cannot mount file %s at %s: the target is a directory", mount.Source, mount.Target)
-		case err == nil && !isFile && !info.IsDir():
-			return fmt.Errorf("cannot mount directory %s at %s: the target is a file", mount.Source, mount.Target)
+		if err := validateBindTarget(mount, isFile); err != nil {
+			return err
 		}
 	}
 
@@ -281,6 +276,21 @@ func prepareTarget(mount MountPoint) error {
 		return nil
 	}
 
+	return prepareFileTarget(mount)
+}
+
+func validateBindTarget(mount MountPoint, isFile bool) error {
+	info, err := os.Stat(mount.Target)
+	switch {
+	case err == nil && isFile && info.IsDir():
+		return fmt.Errorf("cannot mount file %s at %s: the target is a directory", mount.Source, mount.Target)
+	case err == nil && !isFile && !info.IsDir():
+		return fmt.Errorf("cannot mount directory %s at %s: the target is a file", mount.Source, mount.Target)
+	}
+	return nil
+}
+
+func prepareFileTarget(mount MountPoint) error {
 	// A file target: the parent must exist, the file itself may not.
 	parent := filepath.Dir(mount.Target)
 	if err := mkdirAllWithMode(parent, mount.Chmod); err != nil {

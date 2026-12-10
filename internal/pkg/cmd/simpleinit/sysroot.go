@@ -222,17 +222,10 @@ func createSysroot(where string) error {
 	}
 
 	// Get timeout from rootwait cmdline.
-	if !common.IsPathExists(procfs.CmdlineFilepath) {
-		if err := mount.Mount(mount.Mountpoints.Proc); err != nil {
-			return fmt.Errorf("cannot mount %s: %w", mount.Mountpoints.Proc.Target, err)
-		}
-	}
-	cmdline, err := common.ReadFileAsString(procfs.CmdlineFilepath)
+	timeout, err := rootwaitTimeout()
 	if err != nil {
-		return fmt.Errorf("cannot read cmdline: %w", err)
+		return err
 	}
-	timeout, _ := procfs.GetCmdlineValue(string(cmdline), "rootwait", 10)
-
 	// Show feedback to user about fetching simplek8s.yaml.
 	fmt.Printf("Fetching simplek8s.yaml... (%ds)\n", timeout)
 
@@ -292,6 +285,20 @@ func createSysroot(where string) error {
 	}
 
 	return nil
+}
+
+func rootwaitTimeout() (int, error) {
+	if !common.IsPathExists(procfs.CmdlineFilepath) {
+		if err := mount.Mount(mount.Mountpoints.Proc); err != nil {
+			return 0, fmt.Errorf("cannot mount %s: %w", mount.Mountpoints.Proc.Target, err)
+		}
+	}
+	cmdline, err := common.ReadFileAsString(procfs.CmdlineFilepath)
+	if err != nil {
+		return 0, fmt.Errorf("cannot read cmdline: %w", err)
+	}
+	timeout, _ := procfs.GetCmdlineValue(string(cmdline), "rootwait", 10)
+	return timeout, nil
 }
 
 // Switch over to the next root and exec to the next init.
