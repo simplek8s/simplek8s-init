@@ -1,6 +1,4 @@
-# SimpleK8s Init
-
-![SimpleK8s Init Logo](assets/icon.png)
+# <img src="assets/icon.png" alt="SimpleK8s Init logo" width="32" align="top"> SimpleK8s Init
 
 **SimpleK8s Init** configures and populates the **initrd** and **sysroot** boot
 stages during early system initialization.
