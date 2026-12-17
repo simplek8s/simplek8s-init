@@ -55,6 +55,8 @@ const (
 // window expired.
 var ErrConfigTimeout = errors.New("simplek8s.yaml search timed out")
 
+var simpleK8sYamlName = regexp.MustCompile("^simplek8s.ya?ml$")
+
 type Group struct {
 	GID    *int   `yaml:",omitempty"`
 	Name   string `yaml:""`
@@ -136,8 +138,6 @@ func readConfigFile(r io.Reader) ([]byte, error) {
 // down the search order still wins and a broken one is not reported as "not
 // found".
 func scanDirectoryForYaml(fs filesystem.FileSystem, path string) (string, []byte, error) {
-	rSimpleK8sYaml := regexp.MustCompile("^simplek8s.ya?ml$")
-
 	fis, err := fs.ReadDir(path)
 	if err != nil {
 		log.WithFields(log.Fields{
@@ -154,7 +154,7 @@ func scanDirectoryForYaml(fs filesystem.FileSystem, path string) (string, []byte
 		filename := fi.Name()
 		fullFilename := filepath.Join(path, filename)
 		isDir := fi.IsDir()
-		rMath := rSimpleK8sYaml.MatchString(filename)
+		rMath := simpleK8sYamlName.MatchString(filename)
 		log.WithFields(log.Fields{
 			"fullFilename": fullFilename,
 			"isDir":        isDir,
