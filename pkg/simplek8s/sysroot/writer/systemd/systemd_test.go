@@ -119,6 +119,31 @@ func TestWriteUsersSkipsRootHomeTmpfiles(t *testing.T) {
 	}
 }
 
+func TestWriteUsersQuotesGecos(t *testing.T) {
+	oldChown := osChown
+	osChown = func(string, int, int) error { return nil }
+	t.Cleanup(func() { osChown = oldChown })
+
+	where := t.TempDir()
+	err := writeUsers([]passwd.User{{
+		Name: "alice", UID: 1000, GID: 1000,
+		Gecos: "Alice \"the admin\"\nroot\tu root 0:0",
+		Home:  "/home/alice", Shell: "/usr/bin/sh",
+	}}, where)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := os.ReadFile(filepath.Join(where, "/run/sysusers.d/user-alice.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "u alice 1000:1000 \"Alice \\\"the admin\\\" root u root 0 0\" /home/alice /usr/bin/sh\n"
+	if string(got) != want {
+		t.Fatalf("sysusers entry = %q, want %q", got, want)
+	}
+}
+
 func TestWriteDirectoriesEnforcesMode(t *testing.T) {
 	where := t.TempDir()
 	dst := filepath.Join(where, "etc", "app")

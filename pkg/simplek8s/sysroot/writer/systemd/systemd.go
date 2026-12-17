@@ -423,6 +423,32 @@ func writeGroups(groups []passwd.Group, where string) error {
 	return nil
 }
 
+// quoteSysusersField renders a value as a quoted systemd-sysusers field. The
+// GECOS description comes straight from simplek8s.yaml: quotes and
+// backslashes must be escaped to keep it inside the field, while colons and
+// control characters must be replaced because systemd-sysusers accepts only
+// \" and \\ escapes, and rejects the whole user line when the GECOS holds a
+// colon or a control character.
+func quoteSysusersField(value string) string {
+	var b strings.Builder
+	b.Grow(len(value) + 2)
+	b.WriteByte('"')
+	for _, r := range value {
+		switch {
+		case r == '\\':
+			b.WriteString(`\\`)
+		case r == '"':
+			b.WriteString(`\"`)
+		case r == ':' || r < 0x20 || r == 0x7f:
+			b.WriteByte(' ')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
 func writeUsers(users []passwd.User, where string) error {
 	log.WithFields(log.Fields{
 		"userCount": len(users),
@@ -436,7 +462,7 @@ func writeUsers(users []passwd.User, where string) error {
 		if err != nil {
 			return fmt.Errorf("invalid user configuration path: %w", err)
 		}
-		data := fmt.Appendf(nil, "u %s %d:%d \"%s\" %s %s\n", u.Name, u.UID, u.GID, u.Gecos, u.Home, u.Shell)
+		data := fmt.Appendf(nil, "u %s %d:%d %s %s %s\n", u.Name, u.UID, u.GID, quoteSysusersField(u.Gecos), u.Home, u.Shell)
 		if err := ensureWriteFile(dst, data, 0o644, 0, 0); err != nil {
 			return fmt.Errorf("cannot write sysusers.d configuration %s: %w", dst, err)
 		}
