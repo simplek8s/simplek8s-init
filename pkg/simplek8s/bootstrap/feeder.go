@@ -888,6 +888,39 @@ var fstabCompatNoOps = map[string]bool{
 	"defaults": true,
 }
 
+// propagationFlags holds the propagation types mount(2) accepts one at a
+// time: a combination of two of them is rejected with EINVAL.
+const propagationFlags = mount.MountFlagPrivate | mount.MountFlagShared |
+	mount.MountFlagSlave | mount.MountFlagUnbindable
+
+// mountFlagClears maps the flag to clear before applying an option, so options
+// are applied in order like mount(8) does: "ro,rw" leaves the filesystem
+// read-write and "shared,private" makes the mount private instead of OR-ing
+// incompatible bits.
+var mountFlagClears = map[string]mount.MountFlag{
+	"rw":           mount.MountFlagReadOnly,
+	"suid":         mount.MountFlagNoSUID,
+	"dev":          mount.MountFlagNoDev,
+	"exec":         mount.MountFlagNoExec,
+	"async":        mount.MountFlagSync,
+	"nomand":       mount.MountFlagMandLock,
+	"diratime":     mount.MountFlagNoDirATime,
+	"atime":        mount.MountFlagNoATime | mount.MountFlagRelATime | mount.MountFlagStrictATime,
+	"noatime":      mount.MountFlagRelATime | mount.MountFlagStrictATime,
+	"relatime":     mount.MountFlagNoATime | mount.MountFlagStrictATime,
+	"strictatime":  mount.MountFlagNoATime | mount.MountFlagRelATime,
+	"nolazytime":   mount.MountFlagLazyTime,
+	"noacl":        mount.MountFlagPosixAcl,
+	"private":      propagationFlags &^ mount.MountFlagPrivate,
+	"shared":       propagationFlags &^ mount.MountFlagShared,
+	"rshared":      propagationFlags &^ mount.MountFlagShared,
+	"slave":        propagationFlags &^ mount.MountFlagSlave,
+	"rslave":       propagationFlags &^ mount.MountFlagSlave,
+	"unbindable":   propagationFlags &^ mount.MountFlagUnbindable,
+	"runbindable":  propagationFlags &^ mount.MountFlagUnbindable,
+	"r-unbindable": propagationFlags &^ mount.MountFlagUnbindable,
+}
+
 func resolveFlags(opts []string) (mount.MountFlag, string) {
 	var flags mount.MountFlag
 	data := []string{}
@@ -896,6 +929,9 @@ func resolveFlags(opts []string) (mount.MountFlag, string) {
 		opt = strings.TrimSpace(opt)
 		if opt == "" || fstabCompatNoOps[opt] {
 			continue
+		}
+		if clear, ok := mountFlagClears[opt]; ok {
+			flags &^= clear
 		}
 		if f, ok := mount.MountFlags[opt]; ok {
 			flags |= f

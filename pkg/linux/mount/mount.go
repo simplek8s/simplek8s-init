@@ -56,6 +56,7 @@ const (
 	MountFlagNoATime     = unix.MS_NOATIME                  // Do not update access time.
 	MountFlagRelATime    = unix.MS_RELATIME                 // Sometimes updates access time.
 	MountFlagStrictATime = unix.MS_STRICTATIME              // Always updates access time.
+	MountFlagDirATime    = 0                                // Update directory access time (default, no flag).
 	MountFlagNoDirATime  = unix.MS_NODIRATIME               // Do not update directory access time.
 	MountFlagBind        = unix.MS_BIND                     // Mount a folder somewhere else.
 	MountFlagRBind       = unix.MS_BIND | unix.MS_REC       // Recursive mount a folder somewhere else.
@@ -69,6 +70,7 @@ const (
 	MountFlagUnbindable  = unix.MS_UNBINDABLE               // Mount propagation unbindable.
 	MountFlagRUnbindable = unix.MS_UNBINDABLE | unix.MS_REC // Recursive mount propagation unbindable.
 	MountFlagLazyTime    = unix.MS_LAZYTIME                 // Defer updates to atime, mtime, ctime.
+	MountFlagNoLazyTime  = 0                                // Do not defer updates to atime, mtime, ctime (default, no flag).
 	MountFlagMove        = unix.MS_MOVE                     // Move a subtree to some other place.
 	MountFlagSubmount    = unix.MS_SUBMOUNT                 // Allow a mount to be moved.
 	MountFlagPosixAcl    = unix.MS_POSIXACL                 // Enable POSIX Access Control Lists.
@@ -94,6 +96,7 @@ var MountFlags = map[string]MountFlag{
 	"noatime":      MountFlagNoATime,
 	"relatime":     MountFlagRelATime,
 	"strictatime":  MountFlagStrictATime,
+	"diratime":     MountFlagDirATime,
 	"nodiratime":   MountFlagNoDirATime,
 	"bind":         MountFlagBind,
 	"rbind":        MountFlagRBind,
@@ -107,6 +110,7 @@ var MountFlags = map[string]MountFlag{
 	"runbindable":  MountFlagRUnbindable,
 	"r-unbindable": MountFlagRUnbindable,
 	"lazytime":     MountFlagLazyTime,
+	"nolazytime":   MountFlagNoLazyTime,
 	"move":         MountFlagMove,
 	"submount":     MountFlagSubmount,
 	"posixacl":     MountFlagPosixAcl,

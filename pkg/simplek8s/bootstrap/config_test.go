@@ -206,6 +206,48 @@ func Test_resolveFlags(t *testing.T) {
 			wantFlags: mount.MountFlagNoExec,
 			wantData:  "foo",
 		},
+		{
+			name:      "rw after ro clears read-only like mount",
+			opts:      []string{"ro", "rw"},
+			wantFlags: 0,
+			wantData:  "",
+		},
+		{
+			name:      "opposite flags apply in order",
+			opts:      []string{"nosuid", "suid", "nodev", "dev", "noexec", "exec"},
+			wantFlags: 0,
+			wantData:  "",
+		},
+		{
+			name:      "atime family last option wins",
+			opts:      []string{"noatime", "relatime"},
+			wantFlags: mount.MountFlagRelATime,
+			wantData:  "",
+		},
+		{
+			name:      "diratime clears nodiratime",
+			opts:      []string{"nodiratime", "diratime"},
+			wantFlags: 0,
+			wantData:  "",
+		},
+		{
+			name:      "nolazytime clears lazytime",
+			opts:      []string{"lazytime", "nolazytime"},
+			wantFlags: 0,
+			wantData:  "",
+		},
+		{
+			name:      "propagation type last option wins",
+			opts:      []string{"shared", "slave", "private"},
+			wantFlags: mount.MountFlagPrivate,
+			wantData:  "",
+		},
+		{
+			name:      "recursive propagation keeps the recursive bit",
+			opts:      []string{"rshared", "private"},
+			wantFlags: mount.MountFlagPrivate | mount.MountFlagRec,
+			wantData:  "",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
