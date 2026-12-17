@@ -287,6 +287,81 @@ func TestFeedSysrootByBootstrapConfigMountDefaults(t *testing.T) {
 	}
 }
 
+func TestFeedSysrootRejectsInvalidIDs(t *testing.T) {
+	config := bootstrap.Config{
+		Version: bootstrap.ConfigVersion1,
+		Groups: []bootstrap.Group{
+			{Name: "bad-small", GID: new(-1)},
+			{Name: "bad-large", GID: new(1 << 32)},
+			{Name: "ok-group", GID: new(1500)},
+		},
+		Users: []bootstrap.User{
+			{Name: "bad-small", UID: new(-1), GID: new(1500)},
+			{Name: "bad-large", UID: new(1 << 32), GID: new(1500)},
+			{Name: "ok-user", UID: new(1501), GID: new(1500)},
+		},
+	}
+
+	sysroot := &sr.Sysroot{}
+	if err := bootstrap.FeedSysrootByBootstrapConfig(sysroot, config); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, g := range sysroot.Groups {
+		if g.Name == "bad-small" || g.Name == "bad-large" {
+			t.Fatalf("group with invalid gid was kept: %+v", g)
+		}
+	}
+	for _, u := range sysroot.Users {
+		if u.Name == "bad-small" || u.Name == "bad-large" {
+			t.Fatalf("user with invalid uid/gid was kept: %+v", u)
+		}
+	}
+	if len(sysroot.Users) != 1 || sysroot.Users[0].Name != "ok-user" {
+		t.Fatalf("users = %+v, want only ok-user", sysroot.Users)
+	}
+}
+
+// A user named like a group declared in `groups:` must reuse that group
+// instead of creating a second group with the same name and another GID.
+func TestFeedSysrootDoesNotDuplicateGroupNames(t *testing.T) {
+	config := bootstrap.Config{
+		Version: bootstrap.ConfigVersion1,
+		Groups: []bootstrap.Group{
+			{Name: "ops", GID: new(1500)},
+			{Name: "devs"},
+		},
+		Users: []bootstrap.User{
+			{Name: "ops", UID: new(1500)},
+			{Name: "devs", UID: new(1501)},
+		},
+	}
+
+	sysroot := &sr.Sysroot{}
+	if err := bootstrap.FeedSysrootByBootstrapConfig(sysroot, config); err != nil {
+		t.Fatal(err)
+	}
+
+	seen := map[string]int{}
+	for _, g := range sysroot.Groups {
+		seen[g.Name]++
+	}
+	if seen["ops"] != 1 || seen["devs"] != 1 {
+		t.Fatalf("group names repeated: %v (groups: %+v)", seen, sysroot.Groups)
+	}
+	for _, u := range sysroot.Users {
+		groupGID := -1
+		for _, g := range sysroot.Groups {
+			if g.Name == u.Name {
+				groupGID = g.GID
+			}
+		}
+		if u.GID != groupGID {
+			t.Fatalf("user %q gid = %d, want the matching group's gid %d", u.Name, u.GID, groupGID)
+		}
+	}
+}
+
 func TestFeedSysrootSystemUserDoesNotOwnRoot(t *testing.T) {
 	config := bootstrap.Config{
 		Version: bootstrap.ConfigVersion1,

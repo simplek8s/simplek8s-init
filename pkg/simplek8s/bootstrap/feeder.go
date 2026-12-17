@@ -81,6 +81,15 @@ func isValidName(name string) bool {
 	return validName.MatchString(name)
 }
 
+// maxID is the largest UID/GID accepted in explicit configuration values.
+// (uid_t)-1 (4294967295) is reserved by the kernel and sysusers rejects it.
+const maxID = 1<<32 - 2
+
+func isValidID(id int) bool {
+	// Compare as uint64: on 32-bit platforms int cannot hold maxID.
+	return id >= 0 && uint64(id) <= maxID
+}
+
 // parseFileMode parses a permission string as octal (ex: "0755", "755", "0644").
 // It accepts an optional "0o"/"0O" prefix and surrounding whitespace.
 func parseFileMode(s string, def fs.FileMode) (fs.FileMode, error) {
@@ -235,7 +244,7 @@ func getUIDGIDFromString(owner string, groups []passwd.Group, users []passwd.Use
 	}
 
 	if value, err := strconv.Atoi(ids[0]); err == nil {
-		if value < 0 {
+		if !isValidID(value) {
 			return 0, 0, false
 		}
 		uid = value
@@ -257,7 +266,7 @@ func getUIDGIDFromString(owner string, groups []passwd.Group, users []passwd.Use
 	}
 
 	if value, err := strconv.Atoi(ids[1]); err == nil {
-		if value < 0 {
+		if !isValidID(value) {
 			return 0, 0, false
 		}
 		return uid, value, true
@@ -305,6 +314,17 @@ func feedByBootstrapConfigGroupsWithGIDs(config Config, sysroot *sr.Sysroot, war
 			appendWarning(warnings, "group %q skipped: invalid name", group.Name)
 			continue
 		}
+		if !isValidID(*group.GID) {
+			appendWarning(warnings, "group %q skipped: invalid gid %d", group.Name, *group.GID)
+			continue
+		}
+
+		if i := slices.IndexFunc(sysroot.Groups, func(existing passwd.Group) bool {
+			return existing.Name == group.Name && existing.GID != *group.GID
+		}); i >= 0 {
+			appendWarning(warnings, "group %q skipped: duplicate name with gid %d", group.Name, sysroot.Groups[i].GID)
+			continue
+		}
 
 		group := passwd.NewGroup(passwd.Group{
 			Name: group.Name,
@@ -325,6 +345,17 @@ func feedByBootstrapConfigGroupsFromUsers(config Config, sysroot *sr.Sysroot) {
 		// Invalid users are reported by feedByBootstrapConfigUsers, which
 		// owns their validation.
 		if user.Name == "" || !isValidName(user.Name) {
+			continue
+		}
+		if user.GID != nil && !isValidID(*user.GID) {
+			continue
+		}
+
+		// A group with the user's name may already be declared explicitly
+		// in `groups:`; keep it instead of adding a duplicate name.
+		if slices.IndexFunc(sysroot.Groups, func(group passwd.Group) bool {
+			return group.Name == user.Name
+		}) >= 0 {
 			continue
 		}
 
@@ -378,6 +409,13 @@ func feedByBootstrapConfigGroupsWithoutGIDs(config Config, sysroot *sr.Sysroot, 
 		}
 		if !isValidName(group.Name) {
 			appendWarning(warnings, "group %q skipped: invalid name", group.Name)
+			continue
+		}
+		// A same-named group may have been declared explicitly or created
+		// as a user's own group; do not add a second group with that name.
+		if slices.IndexFunc(sysroot.Groups, func(existing passwd.Group) bool {
+			return existing.Name == group.Name
+		}) >= 0 {
 			continue
 		}
 
@@ -483,6 +521,28 @@ func determineGecos(user User) string {
 	return common.Get(user.Gecos, "")
 }
 
+// validateUserConfig reports whether a configured user can be applied,
+// warning about the first invalid field otherwise.
+func validateUserConfig(user User, warnings *[]string) bool {
+	if user.Name == "" {
+		appendWarning(warnings, "user skipped: empty name")
+		return false
+	}
+	if !isValidName(user.Name) {
+		appendWarning(warnings, "user %q skipped: invalid name", user.Name)
+		return false
+	}
+	if user.UID != nil && !isValidID(*user.UID) {
+		appendWarning(warnings, "user %q skipped: invalid uid %d", user.Name, *user.UID)
+		return false
+	}
+	if user.GID != nil && !isValidID(*user.GID) {
+		appendWarning(warnings, "user %q skipped: invalid gid %d", user.Name, *user.GID)
+		return false
+	}
+	return true
+}
+
 // Users could feeds:
 //   - groups: user group.
 //   - directories: home users.
@@ -495,13 +555,7 @@ func feedByBootstrapConfigUsers(sysroot *sr.Sysroot, config Config, warnings *[]
 	defer log.Trace("end")
 
 	for _, user := range config.Users {
-		// Skip empty or invalid usernames.
-		if user.Name == "" {
-			appendWarning(warnings, "user skipped: empty name")
-			continue
-		}
-		if !isValidName(user.Name) {
-			appendWarning(warnings, "user %q skipped: invalid name", user.Name)
+		if !validateUserConfig(user, warnings) {
 			continue
 		}
 
