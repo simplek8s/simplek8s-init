@@ -27,6 +27,7 @@ func TestUnescape(t *testing.T) {
 		{"/media/usb\\040stick", "/media/usb stick"},
 		{"hello\\011world", "hello\tworld"},
 		{"line1\\012line2", "line1\nline2"},
+		{"/media/back\\134slash", "/media/back\\slash"},
 
 		// invalid sequences (should remain unchanged)
 		{"bad\\09escape", "bad\\09escape"},         // not a valid 3-digit octal

@@ -87,6 +87,9 @@ func ParsePartitions(partitions string) ([]Partitions, error) {
 			Name:   name,
 		})
 	}
+	if err := s.Err(); err != nil {
+		return nil, err
+	}
 
 	return parts, nil
 }

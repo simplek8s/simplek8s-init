@@ -30,11 +30,13 @@ type MountEntry struct {
 	Pass    int      // fsck order
 }
 
-// Unescape escapes the \040 (space), \011 (tab), and \012 (newline) characters.
+// unescape decodes the octal escapes /proc/mounts uses for space (\040),
+// tab (\011), newline (\012) and backslash (\134).
 func unescape(s string) string {
 	s = strings.ReplaceAll(s, "\\040", " ")
 	s = strings.ReplaceAll(s, "\\011", "\t")
 	s = strings.ReplaceAll(s, "\\012", "\n")
+	s = strings.ReplaceAll(s, "\\134", "\\")
 	return s
 }
 
@@ -71,6 +73,9 @@ func ParseMounts(mounts string) ([]MountEntry, error) {
 			Pass:    pass,
 		}
 		ms = append(ms, entry)
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
 	}
 	return ms, nil
 }
