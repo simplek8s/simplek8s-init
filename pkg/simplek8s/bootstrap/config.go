@@ -352,14 +352,15 @@ func unmarshal(yamlContent []byte) (*Config, error) {
 	}
 
 	for i := range config.Users {
-		if config.Users[i].PasswordHash == nil && config.Users[i].DeprecatedPasswordHash != nil {
-			config.Users[i].PasswordHash = config.Users[i].DeprecatedPasswordHash
-			config.Users[i].DeprecatedPasswordHash = nil
+		u := &config.Users[i]
+		if u.PasswordHash == nil {
+			u.PasswordHash = u.DeprecatedPasswordHash
 		}
-		if config.Users[i].SSHAuthorizedKeys == nil && config.Users[i].DeprecatedSSHAuthorizedKeys != nil {
-			config.Users[i].SSHAuthorizedKeys = config.Users[i].DeprecatedSSHAuthorizedKeys
-			config.Users[i].DeprecatedSSHAuthorizedKeys = nil
+		u.DeprecatedPasswordHash = nil
+		if u.SSHAuthorizedKeys == nil {
+			u.SSHAuthorizedKeys = u.DeprecatedSSHAuthorizedKeys
 		}
+		u.DeprecatedSSHAuthorizedKeys = nil
 	}
 
 	return config, nil

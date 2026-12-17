@@ -455,6 +455,33 @@ storage:
 	}
 }
 
+func TestUnmarshalClearsDeprecatedFieldsEvenWhenModernSet(t *testing.T) {
+	doc := `users:
+  - name: root
+    password_hash: modern
+    passwordHash: deprecated
+    ssh_authorized_keys: [modern-key]
+    sshAuthorizedKeys: [deprecated-key]
+`
+	cfg, err := unmarshal([]byte(doc))
+	if err != nil {
+		t.Fatalf("unmarshal() error = %v", err)
+	}
+	u := cfg.Users[0]
+	if u.PasswordHash == nil || *u.PasswordHash != "modern" {
+		t.Fatalf("PasswordHash = %v, want modern", u.PasswordHash)
+	}
+	if u.DeprecatedPasswordHash != nil {
+		t.Fatalf("DeprecatedPasswordHash was kept: %v", *u.DeprecatedPasswordHash)
+	}
+	if len(u.SSHAuthorizedKeys) != 1 || u.SSHAuthorizedKeys[0] != "modern-key" {
+		t.Fatalf("SSHAuthorizedKeys = %v, want [modern-key]", u.SSHAuthorizedKeys)
+	}
+	if u.DeprecatedSSHAuthorizedKeys != nil {
+		t.Fatalf("DeprecatedSSHAuthorizedKeys was kept: %v", u.DeprecatedSSHAuthorizedKeys)
+	}
+}
+
 // An empty file, or one with only comments, is a valid (empty) configuration:
 // the version key is optional and must default to "1" after parsing too, not
 // only in the pre-populated struct (the decoder zeroes it for an empty
