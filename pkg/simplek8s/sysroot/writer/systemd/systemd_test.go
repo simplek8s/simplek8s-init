@@ -110,8 +110,12 @@ func TestWriteUsersSkipsRootHomeTmpfiles(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(where, "/run/tmpfiles.d/home-svc.conf")); !os.IsNotExist(err) {
 		t.Fatalf("system user must not get a tmpfiles home entry, stat err: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(where, "/run/tmpfiles.d/home-alice.conf")); err != nil {
+	got, err := os.ReadFile(filepath.Join(where, "/run/tmpfiles.d/home-alice.conf"))
+	if err != nil {
 		t.Fatalf("normal user home tmpfiles entry missing: %v", err)
+	}
+	if string(got) != "d /home/alice 0750 1000 1000 -\n" {
+		t.Fatalf("tmpfiles entry = %q, want a d line for the home directory", got)
 	}
 }
 

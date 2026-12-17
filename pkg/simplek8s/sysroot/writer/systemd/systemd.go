@@ -451,7 +451,10 @@ func writeUsers(users []passwd.User, where string) error {
 		if err != nil {
 			return fmt.Errorf("invalid tmpfiles configuration path: %w", err)
 		}
-		if err := ensureWriteFile(dst, data, 0o644, 0, 0); err != nil {
+		// tmpfiles.d syntax: type path mode user group age. Use numeric
+		// IDs so the entry also works before /etc/passwd is updated.
+		homeData := fmt.Appendf(nil, "d %s 0750 %d %d -\n", u.Home, u.UID, u.GID)
+		if err := ensureWriteFile(dst, homeData, 0o644, 0, 0); err != nil {
 			return fmt.Errorf("cannot write tmpfiles configuration %s: %w", dst, err)
 		}
 	}
