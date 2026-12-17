@@ -366,6 +366,20 @@ func unmarshal(yamlContent []byte) (*Config, error) {
 	return config, nil
 }
 
+// waitForRetry waits one retry interval, returning false early if the context
+// expires so the rootwait timeout is honoured instead of overshooting by a
+// full sleep.
+func waitForRetry(ctx context.Context, delay time.Duration) bool {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
 // This function will stay finding for block devices until `ctx`
 // context is cancelled or `simplek8s.yaml` file is found and read.
 func getFromBlockDevices(ctx context.Context) (string, []byte, error) {
@@ -379,12 +393,16 @@ func getFromBlockDevices(ctx context.Context) (string, []byte, error) {
 		log.WithField("udevErr", err).Warn("cannot populate /dev by udev, continuing with devtmpfs")
 	}
 
+	timeoutErr := func() error {
+		return fmt.Errorf("%w after the rootwait window: %v", ErrConfigTimeout, ctx.Err())
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
 			// Context was canceled or deadline exceeded: no config found
 			// within the rootwait window.
-			return "", nil, fmt.Errorf("%w after the rootwait window: %v", ErrConfigTimeout, ctx.Err())
+			return "", nil, timeoutErr()
 
 		default:
 			// Get all block devices.
@@ -404,7 +422,9 @@ func getFromBlockDevices(ctx context.Context) (string, []byte, error) {
 
 			if len(blockDevices) == 0 {
 				// No block devices, try again later.
-				time.Sleep(1 * time.Second)
+				if !waitForRetry(ctx, time.Second) {
+					return "", nil, timeoutErr()
+				}
 				continue
 			}
 
@@ -416,7 +436,9 @@ func getFromBlockDevices(ctx context.Context) (string, []byte, error) {
 			}
 			if data == nil {
 				// File not found, try again later.
-				time.Sleep(1 * time.Second)
+				if !waitForRetry(ctx, time.Second) {
+					return "", nil, timeoutErr()
+				}
 				continue
 			}
 

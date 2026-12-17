@@ -16,6 +16,7 @@ package bootstrap
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -65,5 +66,17 @@ func TestGetConfigReportsTimeout(t *testing.T) {
 	_, _, err := GetConfig(-time.Second)
 	if !errors.Is(err, ErrConfigTimeout) {
 		t.Fatalf("GetConfig() error = %v, want ErrConfigTimeout", err)
+	}
+}
+
+func TestWaitForRetryStopsOnContextCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	start := time.Now()
+	if waitForRetry(ctx, time.Second) {
+		t.Fatal("waitForRetry returned true for a cancelled context")
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("waitForRetry waited %s after cancellation, want an immediate return", elapsed)
 	}
 }
