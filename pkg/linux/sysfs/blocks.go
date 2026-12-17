@@ -41,7 +41,9 @@ var (
 func GetBlockDevices() ([]string, error) {
 	// Only mount & unmount "/sys" is there is not mounted already.
 	if !isPathExists("/sys/class/block") {
-		doMount(mount.Mountpoints.Sys)
+		if err := doMount(mount.Mountpoints.Sys); err != nil {
+			return nil, err
+		}
 		defer doUnmount(mount.Mountpoints.Sys.Target, 0)
 	}
 

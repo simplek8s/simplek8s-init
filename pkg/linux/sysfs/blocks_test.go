@@ -122,6 +122,26 @@ func TestGetBlockDevices_SysNotMounted(t *testing.T) {
 	}
 }
 
+func TestGetBlockDevices_MountError(t *testing.T) {
+	t.Cleanup(func() {
+		isPathExists = common.IsPathExists
+		osReadDir = os.ReadDir
+		doMount = mount.Mount
+		doUnmount = mount.Unmount
+	})
+
+	isPathExists = func(name string) bool { return false }
+	doMount = func(_ mount.MountPoint) error { return errors.New("mount failed") }
+	doUnmount = func(_ string, _ mount.UnmountFlag) error {
+		t.Fatal("unmount must not run when mount failed")
+		return nil
+	}
+
+	if _, err := GetBlockDevices(); err == nil {
+		t.Fatal("expected mount error, got nil")
+	}
+}
+
 func TestGetBlockDevices_ReadDirError(t *testing.T) {
 	t.Cleanup(func() {
 		isPathExists = common.IsPathExists
