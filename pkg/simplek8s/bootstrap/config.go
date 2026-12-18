@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/simplek8s/simplek8s-init/pkg/common"
@@ -138,7 +139,12 @@ func readConfigFile(r io.Reader) ([]byte, error) {
 // down the search order still wins and a broken one is not reported as "not
 // found".
 func scanDirectoryForYaml(fs filesystem.FileSystem, path string) (string, []byte, error) {
-	fis, err := fs.ReadDir(path)
+	// ReadDir expects an io/fs path: relative, with "." for the root.
+	readPath := strings.Trim(path, "/")
+	if readPath == "" {
+		readPath = "."
+	}
+	fis, err := fs.ReadDir(readPath)
 	if err != nil {
 		log.WithFields(log.Fields{
 			"readDirErr": err,

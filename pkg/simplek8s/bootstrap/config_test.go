@@ -277,9 +277,11 @@ func Test_getYamlContent(t *testing.T) {
 		ProtectiveMBR: true,
 		Partitions: []*gpt.Partition{
 			{
-				Type: gpt.EFISystemPartition,
-				Size: uint64(1024 * 1024 * 90),
-				Name: "EFI",
+				Index: 1,
+				Start: 2048,
+				Type:  gpt.EFISystemPartition,
+				Size:  uint64(1024 * 1024 * 90),
+				Name:  "EFI",
 			},
 		},
 	}
@@ -580,9 +582,11 @@ func newFAT32Disk(t *testing.T, files map[string][]byte) string {
 		ProtectiveMBR: true,
 		Partitions: []*gpt.Partition{
 			{
-				Type: gpt.EFISystemPartition,
-				Size: uint64(90 * 1024 * 1024),
-				Name: "EFI",
+				Index: 1,
+				Start: 2048,
+				Type:  gpt.EFISystemPartition,
+				Size:  uint64(90 * 1024 * 1024),
+				Name:  "EFI",
 			},
 		},
 	}
