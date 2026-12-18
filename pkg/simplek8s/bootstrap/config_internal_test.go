@@ -18,10 +18,16 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/diskfs/go-diskfs"
+	"github.com/diskfs/go-diskfs/disk"
+	"golang.org/x/sys/unix"
 )
 
 func countOpenFDs(t *testing.T) int {
@@ -78,5 +84,71 @@ func TestWaitForRetryStopsOnContextCancel(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
 		t.Fatalf("waitForRetry waited %s after cancellation, want an immediate return", elapsed)
+	}
+}
+
+// A removable drive with no media (an empty optical drive or card reader) must
+// not abort the scan or become a warning: it is simply not a candidate.
+func TestScanDeviceForYamlIgnoresNoMedium(t *testing.T) {
+	origOpenDisk := openDisk
+	t.Cleanup(func() { openDisk = origOpenDisk })
+	openDisk = func(device string, _ ...diskfs.OpenOpt) (*disk.Disk, error) {
+		return nil, fmt.Errorf("could not open device %s with mode 0: %w", device, unix.ENOMEDIUM)
+	}
+
+	_, _, content, err := scanDeviceForYaml("/dev/sr0")
+	if err != nil {
+		t.Fatalf("scanDeviceForYaml() error = %v, want nil for a device with no medium", err)
+	}
+	if content != nil {
+		t.Fatalf("scanDeviceForYaml() content = %q, want nil", content)
+	}
+}
+
+func TestScanDeviceForYamlKeepsOtherOpenErrors(t *testing.T) {
+	origOpenDisk := openDisk
+	t.Cleanup(func() { openDisk = origOpenDisk })
+	openDisk = func(device string, _ ...diskfs.OpenOpt) (*disk.Disk, error) {
+		return nil, fmt.Errorf("could not open device %s with mode 0: %w", device, unix.EACCES)
+	}
+
+	if _, _, _, err := scanDeviceForYaml("/dev/sda"); !errors.Is(err, unix.EACCES) {
+		t.Fatalf("scanDeviceForYaml() error = %v, want EACCES reported", err)
+	}
+}
+
+func TestGetYamlContentIgnoresNoMediumDevice(t *testing.T) {
+	diskFilename := newFAT32Disk(t, map[string][]byte{
+		"/simplek8s/simplek8s.yaml": []byte("hello"),
+	})
+	noMedium := filepath.Join(t.TempDir(), "sr0")
+	if err := os.WriteFile(noMedium, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	origOpenDisk := openDisk
+	t.Cleanup(func() { openDisk = origOpenDisk })
+	openDisk = func(device string, opts ...diskfs.OpenOpt) (*disk.Disk, error) {
+		if device == noMedium {
+			return nil, fmt.Errorf("could not open device %s with mode 0: %w", device, unix.ENOMEDIUM)
+		}
+		return origOpenDisk(device, opts...)
+	}
+
+	where, content, err := getYamlContent([]string{noMedium, diskFilename})
+	if err != nil {
+		t.Fatalf("getYamlContent() error = %v, want the readable disk", err)
+	}
+	if string(content) != "hello" {
+		t.Fatalf("content = %q, want the readable disk config", content)
+	}
+	if !strings.HasSuffix(where, "/simplek8s/simplek8s.yaml") {
+		t.Fatalf("where = %q, want the config path", where)
+	}
+
+	if where, content, err := getYamlContent([]string{noMedium}); err != nil {
+		t.Fatalf("getYamlContent() error = %v, want no error for a device with no medium", err)
+	} else if where != "" || content != nil {
+		t.Fatalf("getYamlContent() = %q, %q; want no candidate", where, content)
 	}
 }

@@ -37,6 +37,7 @@ import (
 	"github.com/diskfs/go-diskfs/filesystem"
 	"github.com/goccy/go-yaml"
 	log "github.com/sirupsen/logrus"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -57,6 +58,10 @@ const (
 var ErrConfigTimeout = errors.New("simplek8s.yaml search timed out")
 
 var simpleK8sYamlName = regexp.MustCompile("^simplek8s.ya?ml$")
+
+// openDisk is a variable so tests can simulate devices that fail to open,
+// such as an optical drive with no medium inserted.
+var openDisk = diskfs.Open
 
 type Group struct {
 	GID    *int   `yaml:",omitempty"`
@@ -245,9 +250,14 @@ func scanPartitionForYaml(disk *disk.Disk, partitionIndex int) (string, []byte, 
 }
 
 func scanDeviceForYaml(device string) (int, string, []byte, error) {
-	disk, err := diskfs.Open(device, diskfs.WithOpenMode(diskfs.ReadOnly))
+	disk, err := openDisk(device, diskfs.WithOpenMode(diskfs.ReadOnly))
 	if err != nil {
 		log.WithField("diskErr", err).Debug()
+		// Optical drives and card readers show up as block devices even with
+		// no media inserted. That is not a config candidate to report.
+		if errors.Is(err, unix.ENOMEDIUM) {
+			return 0, "", nil, nil
+		}
 		return 0, "", nil, err
 	}
 	defer disk.Close()
